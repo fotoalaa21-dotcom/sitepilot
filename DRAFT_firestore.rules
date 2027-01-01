@@ -1,0 +1,778 @@
+rules_version = '2';
+
+// =============================================================================
+// DRAFT ONLY — NOT DEPLOYED TO PRODUCTION (Phase 3 Notifications + Phase 2 Trusted Backend — Zero Public Writes v3)
+// Target Project: alaa-reklam
+// Target Database: ai-studio-websaaspro-a5bfc592-f9c4-47f5-8315-103294b3ea8b
+// Existing production `/firestore.rules` was NOT modified or deployed.
+// Online public bookings and push dispatching are processed EXCLUSIVELY via trusted Admin SDK backend.
+// =============================================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // -------------------------------------------------------------------------
+    // Global Hardened Primitives
+    // -------------------------------------------------------------------------
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidSlug(slug) {
+      return slug is string && slug.size() >= 2 && slug.size() <= 80 && slug.matches('^[a-z0-9\\-]+$');
+    }
+
+    function isValidReceiptToken(token) {
+      return token is string && token.size() >= 29 && token.size() <= 69 && token.matches('^rcpt_[a-f0-9]{24,64}$');
+    }
+
+    function isOptionalString(data, key, maxLen) {
+      return !(key in data) || (data[key] is string && data[key].size() <= maxLen);
+    }
+
+    function isOptionalBool(data, key) {
+      return !(key in data) || data[key] is bool;
+    }
+
+    function isOptionalList(data, key, maxItems) {
+      return !(key in data) || (data[key] is list && data[key].size() <= maxItems);
+    }
+
+    function isOptionalMap(data, key) {
+      return !(key in data) || data[key] is map;
+    }
+
+    // Super Admin: strictly verified fotoalaa21@gmail.com OR registered in /admins/{uid}
+    function isAdmin() {
+      return isVerifiedUser() && (
+        request.auth.token.email == 'fotoalaa21@gmail.com' ||
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isTenantOwner(tenantId) {
+      return isVerifiedUser() &&
+        exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
+        get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid == request.auth.uid;
+    }
+
+    // -------------------------------------------------------------------------
+    // Validation Blueprints (Anti-Update-Gap — synced with firebase-blueprint.json)
+    // -------------------------------------------------------------------------
+    function isValidPlatformConfig(data) {
+      return data.keys().hasAll(['platformName', 'currencyDefault', 'usdToTryRate', 'defaultTrialDays', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'platformName', 'parentBrandName', 'mainStoreUrl', 'supportWhatsapp',
+          'currencyDefault', 'usdToTryRate', 'trialEnabled', 'defaultTrialDays',
+          'cloudinaryCloudName', 'cloudinaryUploadPreset', 'cloudinaryRootFolder',
+          'seoTitle', 'seoDescription', 'seoKeywords',
+          'hiddenPresetIds', 'featuredTenantIds', 'plans', 'modules', 'updatedAt'
+        ]) &&
+        data.platformName is string && data.platformName.size() >= 1 && data.platformName.size() <= 120 &&
+        isOptionalString(data, 'parentBrandName', 160) &&
+        isOptionalString(data, 'mainStoreUrl', 300) &&
+        isOptionalString(data, 'supportWhatsapp', 32) &&
+        data.currencyDefault is string && data.currencyDefault in ['USD', 'TRY'] &&
+        data.usdToTryRate is number && data.usdToTryRate >= 1 && data.usdToTryRate <= 10000 &&
+        isOptionalBool(data, 'trialEnabled') &&
+        data.defaultTrialDays is number && data.defaultTrialDays >= 1 && data.defaultTrialDays <= 365 &&
+        isOptionalString(data, 'cloudinaryCloudName', 120) &&
+        isOptionalString(data, 'cloudinaryUploadPreset', 120) &&
+        isOptionalString(data, 'cloudinaryRootFolder', 160) &&
+        isOptionalString(data, 'seoTitle', 180) &&
+        isOptionalString(data, 'seoDescription', 400) &&
+        isOptionalString(data, 'seoKeywords', 300) &&
+        (!('hiddenPresetIds' in data) || (
+          data.hiddenPresetIds is list &&
+          data.hiddenPresetIds.size() <= 50 &&
+          (data.hiddenPresetIds.size() == 0 || (data.hiddenPresetIds[0] is string && data.hiddenPresetIds[0].size() <= 128))
+        )) &&
+        (!('featuredTenantIds' in data) || (
+          data.featuredTenantIds is list &&
+          data.featuredTenantIds.size() <= 50 &&
+          (data.featuredTenantIds.size() == 0 || (data.featuredTenantIds[0] is string && data.featuredTenantIds[0].size() <= 128))
+        )) &&
+        isOptionalList(data, 'plans', 20) &&
+        isOptionalList(data, 'modules', 50) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidAdminUser(data, adminId) {
+      return data.keys().hasAll(['uid', 'email', 'role', 'createdAt']) &&
+        data.keys().hasOnly(['uid', 'email', 'role', 'createdAt']) &&
+        isValidId(data.uid) && data.uid == adminId &&
+        data.email is string && data.email.size() >= 3 && data.email.size() <= 160 &&
+        data.role is string && data.role == 'super_admin' &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidTenant(data, tenantId) {
+      return data.keys().hasAll(['id', 'slug', 'name', 'category', 'planId', 'subscriptionStatus', 'subscriptionEnd', 'updatedAt']) &&
+        data.keys().hasOnly([
+          'id', 'slug', 'ownerUid', 'customDomain',
+          'name', 'nameTR', 'nameEN',
+          'tagline', 'taglineTR', 'taglineEN',
+          'category', 'description', 'descriptionTR', 'descriptionEN',
+          'seoTitle', 'seoDescription', 'seoKeywords',
+          'ga4MeasurementId', 'metaPixelId', 'tiktokPixelId',
+          'promoBannerEnabled', 'promoBannerText', 'promoBannerBg', 'promoBannerLink', 'promoBannerExpiresAt',
+          'visitInsights',
+          'city', 'address', 'phone', 'whatsapp',
+          'socialUrl', 'socialLinks', 'coverImage', 'logoInitials',
+          'templateId', 'theme', 'fontFamily', 'accentColor', 'backgroundColor',
+          'defaultLanguage', 'turkishEnabled', 'englishEnabled',
+          'reviewsEnabled', 'staffBookingEnabled', 'menuCatalogEnabled', 'offersFaqEnabled',
+          'planId', 'permissions', 'subscriptionStatus', 'subscriptionEnd',
+          'createdAt', 'visitCount',
+          'services', 'gallery', 'reviews', 'staffMembers',
+          'catalogItems', 'offers', 'faqs', 'schedule',
+          'customHtml', 'useCustomHtml', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == tenantId &&
+        isValidSlug(data.slug) &&
+        isOptionalString(data, 'ownerUid', 128) &&
+        isOptionalString(data, 'customDomain', 160) &&
+        data.name is string && data.name.size() >= 1 && data.name.size() <= 140 &&
+        isOptionalString(data, 'nameTR', 140) &&
+        isOptionalString(data, 'nameEN', 140) &&
+        isOptionalString(data, 'tagline', 240) &&
+        isOptionalString(data, 'taglineTR', 240) &&
+        isOptionalString(data, 'taglineEN', 240) &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        isOptionalString(data, 'description', 1500) &&
+        isOptionalString(data, 'descriptionTR', 1500) &&
+        isOptionalString(data, 'descriptionEN', 1500) &&
+        isOptionalString(data, 'seoTitle', 180) &&
+        isOptionalString(data, 'seoDescription', 400) &&
+        isOptionalString(data, 'seoKeywords', 300) &&
+        (!('ga4MeasurementId' in data) || data.ga4MeasurementId == '' || (data.ga4MeasurementId is string && data.ga4MeasurementId.size() <= 32 && data.ga4MeasurementId.matches('^(G|GT)-[A-Za-z0-9]{6,14}$'))) &&
+        (!('metaPixelId' in data) || data.metaPixelId == '' || (data.metaPixelId is string && data.metaPixelId.size() <= 32 && data.metaPixelId.matches('^[0-9]{10,20}$'))) &&
+        (!('tiktokPixelId' in data) || data.tiktokPixelId == '' || (data.tiktokPixelId is string && data.tiktokPixelId.size() <= 40 && data.tiktokPixelId.matches('^[A-Za-z0-9]{15,30}$'))) &&
+        isOptionalBool(data, 'promoBannerEnabled') &&
+        isOptionalString(data, 'promoBannerText', 180) &&
+        isOptionalString(data, 'promoBannerBg', 32) &&
+        isOptionalString(data, 'promoBannerLink', 300) &&
+        isOptionalString(data, 'promoBannerExpiresAt', 20) &&
+        isOptionalMap(data, 'visitInsights') &&
+        isOptionalString(data, 'city', 120) &&
+        isOptionalString(data, 'address', 300) &&
+        isOptionalString(data, 'phone', 40) &&
+        isOptionalString(data, 'whatsapp', 40) &&
+        isOptionalString(data, 'socialUrl', 300) &&
+        isOptionalMap(data, 'socialLinks') &&
+        isOptionalString(data, 'coverImage', 100000) &&
+        isOptionalString(data, 'logoInitials', 12) &&
+        (!('templateId' in data) || data.templateId in [
+          'corporate-store', 'medical-clinic', 'luxury-salon', 'hospitality-cafe',
+          'real-estate-pro', 'print-studio', 'education-academy', 'consulting-law',
+          'executive-advisory', 'specialty-cafe', 'pediatric-dental', 'classic-motors',
+          'wellness-product', 'industrial-energy', 'architecture-studio', 'retro-cyberpunk'
+        ]) &&
+        (!('theme' in data) || data.theme in ['light-clinic', 'dark-luxury', 'emerald-modern', 'royal-warm']) &&
+        (!('fontFamily' in data) || data.fontFamily in ['Cairo', 'Tajawal', 'Alexandria', 'Noto Sans Arabic', 'Rubik']) &&
+        isOptionalString(data, 'accentColor', 32) &&
+        isOptionalString(data, 'backgroundColor', 32) &&
+        (!('defaultLanguage' in data) || data.defaultLanguage in ['ar', 'tr', 'en']) &&
+        isOptionalBool(data, 'turkishEnabled') &&
+        isOptionalBool(data, 'englishEnabled') &&
+        isOptionalBool(data, 'reviewsEnabled') &&
+        isOptionalBool(data, 'staffBookingEnabled') &&
+        isOptionalBool(data, 'menuCatalogEnabled') &&
+        isOptionalBool(data, 'offersFaqEnabled') &&
+        data.planId is string && data.planId in ['starter', 'booking_pro', 'enterprise'] &&
+        isOptionalMap(data, 'permissions') &&
+        data.subscriptionStatus is string && data.subscriptionStatus in ['active', 'suspended'] &&
+        data.subscriptionEnd is string && data.subscriptionEnd.size() >= 8 && data.subscriptionEnd.size() <= 32 &&
+        isOptionalString(data, 'createdAt', 40) &&
+        (!('visitCount' in data) || (data.visitCount is number && data.visitCount >= 0)) &&
+        isOptionalList(data, 'services', 100) &&
+        isOptionalList(data, 'gallery', 60) &&
+        isOptionalList(data, 'reviews', 100) &&
+        isOptionalList(data, 'staffMembers', 50) &&
+        isOptionalList(data, 'catalogItems', 120) &&
+        isOptionalList(data, 'offers', 40) &&
+        isOptionalList(data, 'faqs', 60) &&
+        isOptionalMap(data, 'schedule') &&
+        isOptionalString(data, 'customHtml', 380000) &&
+        isOptionalBool(data, 'useCustomHtml') &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidTenantPrivate(data, tenantId) {
+      return data.keys().hasAll(['tenantId', 'ownerEmail', 'updatedAt']) &&
+        data.keys().hasOnly(['tenantId', 'ownerUid', 'ownerEmail', 'notificationsLastReadAt', 'updatedAt']) &&
+        isValidId(data.tenantId) && data.tenantId == tenantId &&
+        isOptionalString(data, 'ownerUid', 128) &&
+        data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 160 &&
+        (!('notificationsLastReadAt' in data) || data.notificationsLastReadAt is timestamp) &&
+        data.updatedAt is timestamp && data.updatedAt == request.time;
+    }
+
+    function isValidBooking(data, tenantId, bookingId) {
+      return data.keys().hasAll([
+          'id', 'tenantId', 'referenceCode', 'serviceId', 'serviceTitle',
+          'date', 'time', 'customerName', 'customerPhone', 'status', 'source', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'tenantId', 'referenceCode', 'serviceId', 'serviceTitle',
+          'serviceDuration', 'staffMemberId', 'staffMemberName', 'visitType',
+          'priceTRY', 'priceUSD', 'date', 'time', 'customerName', 'customerPhone',
+          'notes', 'status', 'source', 'receiptToken', 'primarySlotLockId',
+          'pushDispatch', 'createdAt'
+        ]) &&
+        isValidId(data.id) && data.id == bookingId &&
+        isValidId(data.tenantId) && data.tenantId == tenantId &&
+        data.referenceCode is string && data.referenceCode.size() >= 3 && data.referenceCode.size() <= 40 &&
+        data.serviceId is string && data.serviceId.size() >= 1 && data.serviceId.size() <= 128 &&
+        data.serviceTitle is string && data.serviceTitle.size() >= 1 && data.serviceTitle.size() <= 160 &&
+        (!('serviceDuration' in data) || (data.serviceDuration is number && data.serviceDuration >= 15 && data.serviceDuration <= 240)) &&
+        isOptionalString(data, 'staffMemberId', 128) &&
+        isOptionalString(data, 'staffMemberName', 120) &&
+        (!('visitType' in data) || data.visitType in ['in_person', 'online', 'home_visit']) &&
+        (!('priceTRY' in data) || (data.priceTRY is number && data.priceTRY >= 0 && data.priceTRY <= 10000000)) &&
+        (!('priceUSD' in data) || (data.priceUSD is number && data.priceUSD >= 0 && data.priceUSD <= 1000000)) &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.time is string && data.time.size() >= 4 && data.time.size() <= 5 && data.time.matches('^[0-2]?[0-9]:[0-5][0-9]$') &&
+        data.customerName is string && data.customerName.size() >= 2 && data.customerName.size() <= 120 &&
+        data.customerPhone is string && data.customerPhone.size() >= 5 && data.customerPhone.size() <= 40 &&
+        isOptionalString(data, 'notes', 600) &&
+        data.status is string && data.status in ['pending', 'confirmed', 'completed', 'cancelled'] &&
+        data.source is string && data.source in ['online', 'manual'] &&
+        (!('receiptToken' in data) || isValidReceiptToken(data.receiptToken)) &&
+        isOptionalString(data, 'primarySlotLockId', 128) &&
+        isOptionalMap(data, 'pushDispatch') &&
+        data.createdAt is timestamp;
+    }
+
+    // NEW (Phase 2 Hardened): Per-slot immutable create-only lock document (ZERO PII, NO receiptTokens!)
+    function isValidSlotLock(data, tenantId, lockId) {
+      return data.keys().hasAll([
+          'tenantId', 'staffKey', 'date', 'slotCode', 'slotMinute',
+          'startMin', 'endMin', 'bookingId', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tenantId', 'staffKey', 'date', 'slotCode', 'slotMinute',
+          'startMin', 'endMin', 'bookingId', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.tenantId) && data.tenantId == tenantId &&
+        isValidId(data.staffKey) && data.staffKey.size() <= 64 &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.slotCode is string && data.slotCode.size() == 4 && data.slotCode.matches('^[0-2][0-9][0-5][0-9]$') &&
+        lockId == (data.staffKey + '__' + data.date + '__' + data.slotCode) &&
+        data.slotMinute is int && data.slotMinute >= 0 && data.slotMinute <= 1425 && (data.slotMinute % 15) == 0 &&
+        data.startMin is int && data.startMin >= 0 && data.startMin <= 1425 &&
+        data.endMin is int && data.endMin > data.startMin && data.endMin <= 1440 && (data.endMin - data.startMin) <= 240 &&
+        data.slotMinute >= data.startMin && data.slotMinute < data.endMin &&
+        isValidId(data.bookingId) &&
+        data.status is string && data.status in ['pending', 'confirmed', 'completed'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    // NEW (Phase 2 Hardened): Public non-sensitive booking receipt keyed by unguessable 128-bit token
+    function isValidBookingReceipt(data, receiptToken) {
+      return data.keys().hasAll([
+          'token', 'bookingId', 'tenantId', 'tenantSlug', 'tenantName',
+          'referenceCode', 'customerDisplayName', 'serviceTitle', 'serviceDuration',
+          'date', 'time', 'status', 'revoked', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'token', 'bookingId', 'tenantId', 'tenantSlug', 'tenantName',
+          'tenantLogoInitials', 'tenantCoverImage', 'tenantAccentColor', 'tenantCity', 'tenantWhatsapp',
+          'referenceCode', 'customerDisplayName', 'serviceTitle', 'serviceDuration',
+          'staffMemberName', 'visitType', 'date', 'time', 'priceTRY', 'priceUSD',
+          'notes', 'status', 'revoked', 'createdAt', 'updatedAt'
+        ]) &&
+        !('customerPhone' in data) &&
+        !('ownerEmail' in data) &&
+        !('ownerUid' in data) &&
+        !('ownerPassword' in data) &&
+        isValidReceiptToken(data.token) && data.token == receiptToken &&
+        isValidId(data.bookingId) &&
+        isValidId(data.tenantId) &&
+        isValidSlug(data.tenantSlug) &&
+        data.tenantName is string && data.tenantName.size() >= 1 && data.tenantName.size() <= 140 &&
+        isOptionalString(data, 'tenantLogoInitials', 12) &&
+        isOptionalString(data, 'tenantCoverImage', 500) &&
+        isOptionalString(data, 'tenantAccentColor', 32) &&
+        isOptionalString(data, 'tenantCity', 120) &&
+        isOptionalString(data, 'tenantWhatsapp', 40) &&
+        data.referenceCode is string && data.referenceCode.size() >= 3 && data.referenceCode.size() <= 40 &&
+        data.customerDisplayName is string && data.customerDisplayName.size() >= 2 && data.customerDisplayName.size() <= 120 &&
+        data.serviceTitle is string && data.serviceTitle.size() >= 1 && data.serviceTitle.size() <= 160 &&
+        data.serviceDuration is number && data.serviceDuration >= 15 && data.serviceDuration <= 240 &&
+        isOptionalString(data, 'staffMemberName', 120) &&
+        (!('visitType' in data) || data.visitType in ['in_person', 'online', 'home_visit']) &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.time is string && data.time.size() >= 4 && data.time.size() <= 5 && data.time.matches('^[0-2]?[0-9]:[0-5][0-9]$') &&
+        (!('priceTRY' in data) || (data.priceTRY is number && data.priceTRY >= 0 && data.priceTRY <= 10000000)) &&
+        (!('priceUSD' in data) || (data.priceUSD is number && data.priceUSD >= 0 && data.priceUSD <= 1000000)) &&
+        isOptionalString(data, 'notes', 300) &&
+        data.status is string && data.status in ['pending', 'confirmed', 'completed', 'cancelled'] &&
+        data.revoked is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidInvoice(data, invoiceId) {
+      return data.keys().hasAll([
+          'id', 'invoiceNumber', 'tenantId', 'tenantName', 'planId',
+          'amountTRY', 'status', 'issuedAt', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'invoiceNumber', 'tenantId', 'ownerUid', 'tenantName',
+          'planId', 'planName', 'amountTRY', 'paymentMethod', 'status',
+          'periodLabel', 'issuedAt', 'notes', 'createdAt'
+        ]) &&
+        isValidId(data.id) && data.id == invoiceId &&
+        data.invoiceNumber is string && data.invoiceNumber.size() >= 3 && data.invoiceNumber.size() <= 40 &&
+        isValidId(data.tenantId) &&
+        isOptionalString(data, 'ownerUid', 128) &&
+        data.tenantName is string && data.tenantName.size() >= 1 && data.tenantName.size() <= 140 &&
+        data.planId is string && data.planId in ['starter', 'booking_pro', 'enterprise'] &&
+        isOptionalString(data, 'planName', 120) &&
+        data.amountTRY is number && data.amountTRY >= 0 && data.amountTRY <= 100000000 &&
+        isOptionalString(data, 'paymentMethod', 60) &&
+        data.status is string && data.status in ['paid', 'pending', 'overdue'] &&
+        isOptionalString(data, 'periodLabel', 120) &&
+        data.issuedAt is string && data.issuedAt.size() >= 8 && data.issuedAt.size() <= 32 &&
+        isOptionalString(data, 'notes', 400) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidRenewalRequest(data, requestId) {
+      return data.keys().hasAll([
+          'id', 'tenantId', 'ownerUid', 'tenantName',
+          'requestedPlanId', 'months', 'status', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'tenantId', 'ownerUid', 'tenantName',
+          'requestedPlanId', 'months', 'note', 'status', 'createdAt'
+        ]) &&
+        isValidId(data.id) && data.id == requestId &&
+        isValidId(data.tenantId) &&
+        isValidId(data.ownerUid) &&
+        data.tenantName is string && data.tenantName.size() >= 1 && data.tenantName.size() <= 140 &&
+        data.requestedPlanId is string && data.requestedPlanId in ['starter', 'booking_pro', 'enterprise'] &&
+        data.months is number && data.months >= 1 && data.months <= 36 &&
+        isOptionalString(data, 'note', 500) &&
+        data.status is string && data.status in ['pending', 'approved', 'rejected'] &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidSupportTicket(data, ticketId) {
+      return data.keys().hasAll([
+          'id', 'tenantId', 'ownerUid', 'tenantName',
+          'subject', 'message', 'status', 'priority', 'createdAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'tenantId', 'ownerUid', 'tenantName',
+          'subject', 'message', 'status', 'priority',
+          'reply', 'repliedAt', 'createdAt'
+        ]) &&
+        isValidId(data.id) && data.id == ticketId &&
+        isValidId(data.tenantId) &&
+        isValidId(data.ownerUid) &&
+        data.tenantName is string && data.tenantName.size() >= 1 && data.tenantName.size() <= 140 &&
+        data.subject is string && data.subject.size() >= 2 && data.subject.size() <= 180 &&
+        data.message is string && data.message.size() >= 2 && data.message.size() <= 2000 &&
+        data.status is string && data.status in ['open', 'replied', 'closed'] &&
+        data.priority is string && data.priority in ['normal', 'urgent'] &&
+        isOptionalString(data, 'reply', 2000) &&
+        isOptionalString(data, 'repliedAt', 40) &&
+        data.createdAt is timestamp;
+    }
+
+    function isValidAuditLog(data, logId) {
+      return data.keys().hasAll(['id', 'actor', 'action', 'target', 'severity', 'createdAt']) &&
+        data.keys().hasOnly(['id', 'actor', 'action', 'target', 'details', 'severity', 'createdAt']) &&
+        isValidId(data.id) && data.id == logId &&
+        data.actor is string && data.actor.size() >= 1 && data.actor.size() <= 120 &&
+        data.action is string && data.action.size() >= 1 && data.action.size() <= 140 &&
+        data.target is string && data.target.size() >= 1 && data.target.size() <= 160 &&
+        isOptionalString(data, 'details', 500) &&
+        data.severity is string && data.severity in ['info', 'success', 'warning'] &&
+        data.createdAt is timestamp && data.createdAt == request.time;
+    }
+
+    // NEW (Phase 3): Persistent Web Push device subscription document (per-tenant or admin)
+    function isValidPushDevice(data, tenantId, deviceId, expectedRole) {
+      return data.keys().hasAll([
+          'id', 'tenantId', 'role', 'userUid', 'subscription',
+          'deviceLabel', 'platform', 'browser', 'endpointHash',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'tenantId', 'role', 'userUid', 'subscription',
+          'deviceLabel', 'platform', 'browser', 'endpointHash',
+          'userAgent', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == deviceId &&
+        isValidId(data.tenantId) && data.tenantId == tenantId &&
+        data.role is string && data.role == expectedRole &&
+        isValidId(data.userUid) &&
+        data.subscription is map &&
+        data.subscription.keys().hasAll(['endpoint', 'keys']) &&
+        data.subscription.endpoint is string &&
+        data.subscription.endpoint.size() >= 16 && data.subscription.endpoint.size() <= 2000 &&
+        data.subscription.endpoint.matches('^https://.*') &&
+        data.subscription.keys is map &&
+        data.subscription.keys.keys().hasAll(['p256dh', 'auth']) &&
+        data.subscription.keys.p256dh is string && data.subscription.keys.p256dh.size() >= 16 && data.subscription.keys.p256dh.size() <= 300 &&
+        data.subscription.keys.auth is string && data.subscription.keys.auth.size() >= 8 && data.subscription.keys.auth.size() <= 120 &&
+        data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 120 &&
+        data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 60 &&
+        data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 60 &&
+        data.endpointHash is string && data.endpointHash.size() >= 16 && data.endpointHash.size() <= 64 &&
+        isOptionalString(data, 'userAgent', 300) &&
+        data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 40 &&
+        data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 40;
+    }
+
+    // -------------------------------------------------------------------------
+    // Collection Rules
+    // -------------------------------------------------------------------------
+
+    // Startup connectivity check document
+    match /test/connection {
+      allow get: if true;
+      allow list, write: if false;
+    }
+
+    // Public platform configuration (plans, modules, exchange rate, Cloudinary folder)
+    match /platformConfig/{configId} {
+      allow get: if isValidId(configId) && configId == 'public';
+      allow list: if false;
+      allow create, update: if isSignedIn() && isValidId(configId) && configId == 'public' && isValidPlatformConfig(incoming()) && isAdmin();
+      allow delete: if false;
+    }
+
+    // Super Admin registry
+    match /admins/{adminId} {
+      allow get: if isSignedIn() && isValidId(adminId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == adminId));
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn() && isValidId(adminId) && isValidAdminUser(incoming(), adminId) && incoming().createdAt == request.time && isAdmin();
+      allow update: if false;
+      allow delete: if isSignedIn() && isValidId(adminId) && adminId != request.auth.uid && isAdmin();
+    }
+
+    // Public tenant storefronts (isolated per subsite; no private emails/credentials stored here)
+    match /tenants/{tenantId} {
+      allow get: if isValidId(tenantId);
+      allow list: if resource.data.subscriptionStatus == 'active' || (isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid)));
+      allow create: if isSignedIn() && isValidId(tenantId) && isValidTenant(incoming(), tenantId) && (
+        isAdmin() ||
+        (
+          isVerifiedUser() &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().planId == 'starter' &&
+          incoming().subscriptionStatus == 'active'
+        )
+      );
+      allow update: if isValidId(tenantId) && isValidTenant(incoming(), tenantId) && (
+        isAdmin() ||
+        (
+          // Tier 1: Tenant owner can manage storefront content only (immutable subscription/permissions)
+          isVerifiedUser() &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().planId == existing().planId &&
+          incoming().subscriptionStatus == existing().subscriptionStatus &&
+          incoming().subscriptionEnd == existing().subscriptionEnd &&
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'nameTR', 'nameEN', 'tagline', 'taglineTR', 'taglineEN',
+            'description', 'descriptionTR', 'descriptionEN',
+            'seoTitle', 'seoDescription', 'seoKeywords',
+            'ga4MeasurementId', 'metaPixelId', 'tiktokPixelId',
+            'promoBannerEnabled', 'promoBannerText', 'promoBannerBg', 'promoBannerLink', 'promoBannerExpiresAt',
+            'city', 'address', 'phone', 'whatsapp', 'socialUrl', 'socialLinks',
+            'coverImage', 'logoInitials', 'accentColor', 'backgroundColor', 'theme', 'fontFamily', 'templateId',
+            'defaultLanguage', 'turkishEnabled', 'englishEnabled',
+            'reviewsEnabled', 'staffBookingEnabled', 'menuCatalogEnabled', 'offersFaqEnabled',
+            'services', 'gallery', 'reviews', 'staffMembers',
+            'catalogItems', 'offers', 'faqs', 'schedule', 'updatedAt'
+          ])
+        ) ||
+        (
+          // Tier 2: Public storefront visit counter increment (+1 only) with optional aggregate insights
+          existing().visitCount is number &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['visitCount', 'visitInsights', 'updatedAt']) &&
+          incoming().visitCount == existing().visitCount + 1 &&
+          (!('visitInsights' in incoming()) || incoming().visitInsights is map)
+        ) ||
+        (
+          // Tier 3: Verified email recovery / first-login ownership claim for unclaimed/pending tenant
+          isVerifiedUser() &&
+          (!('ownerUid' in existing()) || existing().ownerUid == '' || existing().ownerUid.matches('^pending-.*') || existing().ownerUid == request.auth.uid) &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt']) &&
+          exists(/databases/$(database)/documents/tenantPrivate/$(tenantId)) &&
+          get(/databases/$(database)/documents/tenantPrivate/$(tenantId)).data.ownerEmail == request.auth.token.email
+        )
+      );
+      allow delete: if isSignedIn() && isValidId(tenantId) && isAdmin();
+
+      // Tenant-scoped Bookings subcollection (Zero Public Writes — Admin SDK backend handles online bookings)
+      match /bookings/{bookingId} {
+        allow get: if isSignedIn() && isValidId(tenantId) && isValidId(bookingId) && (isAdmin() || isTenantOwner(tenantId));
+        allow list: if isSignedIn() && isValidId(tenantId) && (isAdmin() || isTenantOwner(tenantId));
+        allow create: if isSignedIn() && isValidId(tenantId) && isValidId(bookingId) &&
+          isValidBooking(incoming(), tenantId, bookingId) &&
+          incoming().createdAt == request.time &&
+          exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
+          (isAdmin() || isTenantOwner(tenantId));
+        allow update: if isSignedIn() && isValidId(tenantId) && isValidId(bookingId) &&
+          isValidBooking(incoming(), tenantId, bookingId) &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().tenantId == existing().tenantId && (
+            isAdmin() ||
+            (
+              isTenantOwner(tenantId) &&
+              !(existing().status in ['completed', 'cancelled']) &&
+              incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes'])
+            )
+          );
+        allow delete: if isSignedIn() && isValidId(tenantId) && isValidId(bookingId) && (isAdmin() || isTenantOwner(tenantId));
+      }
+
+      // Per-slot lock documents (ZERO PII, ZERO public writes — visitors may only read active slots for calendar UI)
+      match /slotLocks/{lockId} {
+        allow get: if isValidId(tenantId) && isValidId(lockId);
+        allow list: if isValidId(tenantId) &&
+          resource.data.tenantId == tenantId &&
+          resource.data.status != 'cancelled';
+        allow create: if isSignedIn() && isValidId(tenantId) && isValidId(lockId) &&
+          isValidSlotLock(incoming(), tenantId, lockId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
+          (isAdmin() || isTenantOwner(tenantId));
+        allow update: if isSignedIn() && isValidId(tenantId) && isValidId(lockId) &&
+          isValidSlotLock(incoming(), tenantId, lockId) &&
+          incoming().tenantId == existing().tenantId &&
+          incoming().staffKey == existing().staffKey &&
+          incoming().date == existing().date &&
+          incoming().slotCode == existing().slotCode &&
+          incoming().slotMinute == existing().slotMinute &&
+          incoming().startMin == existing().startMin &&
+          incoming().endMin == existing().endMin &&
+          incoming().bookingId == existing().bookingId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          (isAdmin() || isTenantOwner(tenantId));
+        allow delete: if isSignedIn() && isValidId(tenantId) && isValidId(lockId) && (isAdmin() || isTenantOwner(tenantId));
+      }
+
+      // NEW (Phase 3): Persistent owner Web Push device subscriptions (strict tenant owner isolation)
+      match /pushDevices/{deviceId} {
+        allow get: if isSignedIn() && isValidId(tenantId) && isValidId(deviceId) && (isAdmin() || isTenantOwner(tenantId));
+        allow list: if isSignedIn() && isValidId(tenantId) && (isAdmin() || isTenantOwner(tenantId));
+        allow create: if isSignedIn() && isValidId(tenantId) && isValidId(deviceId) &&
+          isValidPushDevice(incoming(), tenantId, deviceId, 'owner') &&
+          (isAdmin() || (isTenantOwner(tenantId) && incoming().userUid == request.auth.uid));
+        allow update: if isSignedIn() && isValidId(tenantId) && isValidId(deviceId) &&
+          isValidPushDevice(incoming(), tenantId, deviceId, 'owner') &&
+          incoming().tenantId == existing().tenantId &&
+          incoming().userUid == existing().userUid &&
+          (isAdmin() || (isTenantOwner(tenantId) && existing().userUid == request.auth.uid));
+        allow delete: if isSignedIn() && isValidId(tenantId) && isValidId(deviceId) && (isAdmin() || isTenantOwner(tenantId));
+      }
+
+      // NEW (Phase 3): Optional customer status push subscription (written exclusively by Admin SDK backend)
+      match /customerPush/{bookingId} {
+        allow get: if isSignedIn() && isValidId(tenantId) && isValidId(bookingId) && (isAdmin() || isTenantOwner(tenantId));
+        allow list: if isSignedIn() && isValidId(tenantId) && (isAdmin() || isTenantOwner(tenantId));
+        allow create, update: if false;
+        allow delete: if isSignedIn() && isValidId(tenantId) && isValidId(bookingId) && (isAdmin() || isTenantOwner(tenantId));
+      }
+    }
+
+    // Public non-sensitive booking receipts (unguessable 128-bit token, ZERO public writes, NO list)
+    // Online receipts are created exclusively by trusted Admin SDK backend POST /api/bookings.
+    match /bookingReceipts/{receiptToken} {
+      allow get: if isValidReceiptToken(receiptToken) && (
+        resource == null ||
+        existing().revoked == false ||
+        (isSignedIn() && (isAdmin() || isTenantOwner(existing().tenantId)))
+      );
+      allow list: if false;
+      allow create: if isSignedIn() && isValidReceiptToken(receiptToken) &&
+        isValidBookingReceipt(incoming(), receiptToken) &&
+        incoming().revoked == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/tenants/$(incoming().tenantId)) &&
+        (isAdmin() || isTenantOwner(incoming().tenantId));
+      allow update: if isSignedIn() && isValidReceiptToken(receiptToken) &&
+        isValidBookingReceipt(incoming(), receiptToken) &&
+        incoming().token == existing().token &&
+        incoming().bookingId == existing().bookingId &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().referenceCode == existing().referenceCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revoked', 'updatedAt']) &&
+        (isAdmin() || isTenantOwner(existing().tenantId));
+      allow delete: if isSignedIn() && isValidReceiptToken(receiptToken) && (isAdmin() || isTenantOwner(existing().tenantId));
+    }
+
+    // Isolated private tenant PII (owner email & account linkage)
+    match /tenantPrivate/{tenantId} {
+      allow get: if isSignedIn() && isValidId(tenantId) && (
+        isAdmin() ||
+        (
+          isVerifiedUser() && (
+            existing().ownerUid == request.auth.uid ||
+            existing().ownerEmail == request.auth.token.email
+          )
+        )
+      );
+      allow list: if isSignedIn() && (
+        isAdmin() ||
+        (
+          isVerifiedUser() && (
+            resource.data.ownerUid == request.auth.uid ||
+            resource.data.ownerEmail == request.auth.token.email
+          )
+        )
+      );
+      allow create: if isSignedIn() && isValidId(tenantId) && isValidTenantPrivate(incoming(), tenantId) &&
+        exists(/databases/$(database)/documents/tenants/$(tenantId)) && (
+          isAdmin() ||
+          (isVerifiedUser() && incoming().ownerUid == request.auth.uid && incoming().ownerEmail == request.auth.token.email)
+        );
+      allow update: if isSignedIn() && isValidId(tenantId) && isValidTenantPrivate(incoming(), tenantId) && (
+        isAdmin() ||
+        (
+          isVerifiedUser() &&
+          existing().ownerUid == request.auth.uid &&
+          incoming().ownerUid == existing().ownerUid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['ownerEmail', 'updatedAt'])
+        ) ||
+        (
+          // Verified client email recovery / first-login ownership claim for unclaimed/pending tenant
+          isVerifiedUser() &&
+          (!('ownerUid' in existing()) || existing().ownerUid == '' || existing().ownerUid.matches('^pending-.*') || existing().ownerUid == request.auth.uid) &&
+          existing().ownerEmail == request.auth.token.email &&
+          incoming().ownerEmail == existing().ownerEmail &&
+          incoming().ownerUid == request.auth.uid &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt'])
+        )
+      );
+      allow delete: if isSignedIn() && isValidId(tenantId) && isAdmin();
+    }
+
+    // Platform Billing Invoices
+    match /invoices/{invoiceId} {
+      allow get: if isSignedIn() && isValidId(invoiceId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
+      allow create: if isSignedIn() && isValidId(invoiceId) &&
+        isValidInvoice(incoming(), invoiceId) &&
+        incoming().createdAt == request.time &&
+        isAdmin() &&
+        exists(/databases/$(database)/documents/tenants/$(incoming().tenantId));
+      allow update: if isSignedIn() && isValidId(invoiceId) &&
+        isValidInvoice(incoming(), invoiceId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'paymentMethod', 'notes']) &&
+        isAdmin();
+      allow delete: if isSignedIn() && isValidId(invoiceId) && isAdmin();
+    }
+
+    // Subscription Renewal Requests
+    match /renewalRequests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
+      allow create: if isSignedIn() && isValidId(requestId) &&
+        isValidRenewalRequest(incoming(), requestId) &&
+        incoming().createdAt == request.time &&
+        incoming().status == 'pending' &&
+        incoming().ownerUid == request.auth.uid &&
+        isTenantOwner(incoming().tenantId);
+      allow update: if isSignedIn() && isValidId(requestId) &&
+        isValidRenewalRequest(incoming(), requestId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'note']) &&
+        isAdmin();
+      allow delete: if isSignedIn() && isValidId(requestId) && isAdmin();
+    }
+
+    // Direct Support Tickets
+    match /supportTickets/{ticketId} {
+      allow get: if isSignedIn() && isValidId(ticketId) && (
+        isAdmin() ||
+        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+      );
+      allow list: if isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
+      allow create: if isSignedIn() && isValidId(ticketId) &&
+        isValidSupportTicket(incoming(), ticketId) &&
+        incoming().createdAt == request.time &&
+        incoming().status == 'open' &&
+        incoming().ownerUid == request.auth.uid &&
+        isTenantOwner(incoming().tenantId);
+      allow update: if isSignedIn() && isValidId(ticketId) &&
+        isValidSupportTicket(incoming(), ticketId) &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().tenantId == existing().tenantId && (
+          (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reply', 'repliedAt', 'priority'])) ||
+          (
+            isVerifiedUser() &&
+            existing().ownerUid == request.auth.uid &&
+            existing().status != 'closed' &&
+            incoming().status == 'closed' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status'])
+          )
+        );
+      allow delete: if isSignedIn() && isValidId(ticketId) && isAdmin();
+    }
+
+    // Immutable Super Admin Audit Logs
+    match /auditLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && isAdmin();
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn() && isValidId(logId) && isValidAuditLog(incoming(), logId) && isAdmin();
+      allow update, delete: if false;
+    }
+
+    // NEW (Phase 3): Super Admin Web Push devices (strictly Admin-only)
+    match /adminPushDevices/{deviceId} {
+      allow get, list: if isSignedIn() && isAdmin();
+      allow create, update: if isSignedIn() && isValidId(deviceId) &&
+        isValidPushDevice(incoming(), 'admin', deviceId, 'admin') &&
+        isAdmin();
+      allow delete: if isSignedIn() && isValidId(deviceId) && isAdmin();
+    }
+  }
+}

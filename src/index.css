@@ -1,0 +1,664 @@
+@import "tailwindcss";
+
+@layer base {
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 5rem;
+  }
+
+  body {
+    font-family: 'Cairo', 'Tajawal', sans-serif;
+    overflow-x: clip;
+  }
+
+  .font-mono-num {
+    font-family: 'IBM Plex Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-variant-numeric: lining-nums tabular-nums;
+  }
+
+  :focus-visible {
+    outline: 2px solid #f15a29;
+    outline-offset: 2px;
+  }
+
+  /* Prevent Safari iOS auto-zoom on inputs smaller than 16px */
+  @media (max-width: 767px) {
+    input:not([type='checkbox']):not([type='radio']):not([type='range']):not([type='color']):not([type='file']),
+    textarea,
+    select {
+      font-size: 16px;
+    }
+  }
+
+  /* Explicit end-aligned arrow on native <select> elements for RTL/LTR clarity */
+  select:not(.no-custom-arrow) {
+    appearance: none;
+    -webkit-appearance: none;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='14' height='14' viewBox='0 0 24 24' fill='none' stroke='%2394a3b8' stroke-width='2.25' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-size: 14px 14px;
+    background-position: right 0.65rem center;
+    padding-inline-end: 2rem;
+  }
+
+  [dir='rtl'] select:not(.no-custom-arrow),
+  select:not(.no-custom-arrow):dir(rtl) {
+    background-position: left 0.65rem center;
+  }
+}
+
+.sp-skip-link {
+  position: fixed;
+  top: -100px;
+  inset-inline-start: 1rem;
+  z-index: 10001;
+  padding: 0.6rem 1.1rem;
+  border-radius: 0.75rem;
+  background-color: #1e2268;
+  color: #ffffff;
+  font-size: 0.875rem;
+  font-weight: 800;
+  box-shadow: 0 10px 25px rgba(30, 34, 104, 0.35);
+  transition: top 0.18s ease;
+}
+
+.sp-skip-link:focus {
+  top: 0.75rem;
+}
+
+.tabular-nums {
+  font-variant-numeric: lining-nums tabular-nums;
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+/* Sleek dark scrollbar inside Visual Studio Editor so thick OS grey bars never appear */
+.editor-isolated ::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.editor-isolated ::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.editor-isolated ::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+
+.editor-isolated ::-webkit-scrollbar-thumb:hover {
+  background: rgba(245, 158, 11, 0.55);
+}
+
+.editor-isolated * {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.22) transparent;
+}
+
+/* Sleek thin scrollbar for dashboard modals */
+.sp-modal-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.sp-modal-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.sp-modal-scroll::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.35);
+  border-radius: 9999px;
+}
+
+.sp-modal-scroll::-webkit-scrollbar-thumb:hover {
+  background: rgba(241, 90, 41, 0.55);
+}
+
+.sp-modal-scroll {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(148, 163, 184, 0.35) transparent;
+}
+
+/* Unified, High-Contrast Light Mode for Master Admin & Tenant Dashboards + Modals (excludes .editor-isolated & .sp-native-styled) */
+.master-light-surface {
+  background-color: #f8f9fc;
+  color: #1e2268;
+}
+
+.master-light-surface main .bg-slate-900:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class*="bg-slate-900/"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-slate-900:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="bg-slate-900/"]:not(.preview-isolated):not(.preview-isolated *) {
+  background-color: #ffffff !important;
+  box-shadow: 0 1px 3px rgba(30, 34, 104, 0.05);
+}
+
+.master-light-surface main .bg-slate-950:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class*="bg-slate-950/"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-slate-950:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="bg-slate-950/"]:not(.preview-isolated):not(.preview-isolated *) {
+  background-color: #f8f9fc !important;
+}
+
+/* Keep modal backdrop soft indigo translucent */
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) {
+  background-color: rgba(30, 34, 104, 0.42) !important;
+}
+
+.master-light-surface main .bg-slate-800:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class*="bg-slate-800/"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-slate-800:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="bg-slate-800/"]:not(.preview-isolated):not(.preview-isolated *) {
+  background-color: #f1f4fa !important;
+}
+
+.master-light-surface main .border-slate-800:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class*="border-slate-800/"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .border-slate-800:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="border-slate-800/"]:not(.preview-isolated):not(.preview-isolated *) {
+  border-color: #e6ecf5 !important;
+}
+
+.master-light-surface main .border-slate-700:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class*="border-slate-700/"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .border-slate-700:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="border-slate-700/"]:not(.preview-isolated):not(.preview-isolated *) {
+  border-color: #d4dce9 !important;
+}
+
+.master-light-surface main .divide-slate-800:not(.preview-isolated):not(.preview-isolated *) > :not([hidden]) ~ :not([hidden]),
+.master-light-surface main [class*="divide-slate-800/"]:not(.preview-isolated):not(.preview-isolated *) > :not([hidden]) ~ :not([hidden]),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .divide-slate-800:not(.preview-isolated):not(.preview-isolated *) > :not([hidden]) ~ :not([hidden]) {
+  border-color: #e6ecf5 !important;
+}
+
+.master-light-surface main .text-white:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .text-white:not(.preview-isolated):not(.preview-isolated *) {
+  color: #1e2268 !important;
+}
+
+.master-light-surface main .text-slate-100:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .text-slate-200:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .text-slate-100:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .text-slate-200:not(.preview-isolated):not(.preview-isolated *) {
+  color: #262b70 !important;
+}
+
+.master-light-surface main .text-slate-300:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .text-slate-300:not(.preview-isolated):not(.preview-isolated *) {
+  color: #3d4666 !important;
+}
+
+.master-light-surface main .text-slate-400:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .text-slate-400:not(.preview-isolated):not(.preview-isolated *) {
+  color: #5a6480 !important;
+}
+
+.master-light-surface main .text-slate-500:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .text-slate-500:not(.preview-isolated):not(.preview-isolated *) {
+  color: #6b7694 !important;
+}
+
+.master-light-surface main .text-amber-400:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .text-amber-300:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .text-amber-200\/80:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .text-amber-400:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .text-amber-300:not(.preview-isolated):not(.preview-isolated *) {
+  color: #e0481e !important;
+}
+
+.master-light-surface main .text-emerald-400:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .text-emerald-300:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .text-emerald-400:not(.preview-isolated):not(.preview-isolated *) {
+  color: #047857 !important;
+}
+
+.master-light-surface main .text-sky-400:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .text-sky-300:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .text-cyan-400:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .text-sky-400:not(.preview-isolated):not(.preview-isolated *) {
+  color: #0369a1 !important;
+}
+
+.master-light-surface main .text-rose-400:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .text-rose-300:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .text-red-400:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .text-red-300:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .text-rose-400:not(.preview-isolated):not(.preview-isolated *) {
+  color: #be123c !important;
+}
+
+/* Soft semantic tinted boxes in Light Mode */
+.master-light-surface main [class*="bg-emerald-950"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class*="bg-emerald-500/1"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="bg-emerald-950"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="bg-emerald-500/1"]:not(.preview-isolated):not(.preview-isolated *) {
+  background-color: #ecfdf5 !important;
+}
+
+.master-light-surface main [class*="bg-amber-950"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class*="bg-amber-500/1"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="bg-amber-950"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="bg-amber-500/1"]:not(.preview-isolated):not(.preview-isolated *) {
+  background-color: #fff5ef !important;
+}
+
+.master-light-surface main [class*="border-amber-500/"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="border-amber-500/"]:not(.preview-isolated):not(.preview-isolated *) {
+  border-color: rgba(241, 90, 41, 0.3) !important;
+}
+
+.master-light-surface main [class*="bg-rose-950"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class*="bg-red-950"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class*="bg-rose-500/1"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="bg-rose-950"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="bg-rose-500/1"]:not(.preview-isolated):not(.preview-isolated *) {
+  background-color: #fff1f2 !important;
+}
+
+.master-light-surface main [class*="bg-sky-950"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class*="bg-sky-500/1"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="bg-sky-950"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="bg-sky-500/1"]:not(.preview-isolated):not(.preview-isolated *) {
+  background-color: #f0f9ff !important;
+}
+
+/* Preserve high-contrast text on solid action buttons */
+.master-light-surface main .bg-emerald-600:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .bg-emerald-600:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main .bg-rose-600:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .bg-rose-600:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main .bg-red-600:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .bg-red-600:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main .bg-sky-600:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .bg-sky-600:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main .bg-indigo-600:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .bg-indigo-600:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main .bg-blue-600:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .bg-blue-600:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main .bg-violet-600:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .bg-violet-600:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main .bg-purple-600:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .bg-purple-600:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main .bg-teal-600:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .bg-teal-600:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main .bg-orange-600:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main .bg-orange-600:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main [class~="bg-[#1e2268]"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class~="bg-[#1e2268]"]:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main [class~="bg-[#161952]"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class~="bg-[#161952]"]:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main [class~="bg-[#2a2f82]"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class~="bg-[#2a2f82]"]:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main [class~="bg-[#ff6c4c]"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class~="bg-[#ff6c4c]"]:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main [class~="bg-[#f15a29]"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class~="bg-[#f15a29]"]:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-emerald-600,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-emerald-600 *,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-rose-600,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-rose-600 *,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-red-600,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-red-600 *,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-sky-600,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-sky-600 *,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-indigo-600,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-indigo-600 *,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class~="bg-[#1e2268]"],
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class~="bg-[#1e2268]"] *,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class~="bg-[#ff6c4c]"],
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class~="bg-[#ff6c4c]"] *,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class~="bg-[#f15a29]"],
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class~="bg-[#f15a29]"] * {
+  color: #ffffff !important;
+}
+
+/* Unify primary amber buttons inside light dashboards & modals to coral-orange gradient */
+.master-light-surface main .bg-amber-500:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface main [class*="from-amber-500"]:not(.preview-isolated):not(.preview-isolated *),
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-amber-500,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="from-amber-500"] {
+  background-image: linear-gradient(135deg, #ff723f, #f15a29) !important;
+  background-color: #f15a29 !important;
+  color: #ffffff !important;
+  box-shadow: 0 4px 14px rgba(241, 90, 41, 0.22);
+}
+
+.master-light-surface main .bg-amber-500:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface main [class*="from-amber-500"]:not(.preview-isolated):not(.preview-isolated *) *,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) .bg-amber-500 *,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) [class*="from-amber-500"] * {
+  color: #ffffff !important;
+}
+
+.master-light-surface main input:not(.preview-isolated *)::placeholder,
+.master-light-surface main textarea:not(.preview-isolated *)::placeholder,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) input::placeholder,
+.master-light-surface .fixed.inset-0:not(.editor-isolated):not(.sp-native-styled) textarea::placeholder {
+  color: #94a0b8 !important;
+}
+
+.sp-tab-enter {
+  animation: tplFadeUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+/* Preserve exact template preview colors inside TenantLivePreview (even inside light dashboard) */
+.master-light-surface main .preview-isolated .bg-slate-900 {
+  background-color: #0f172a !important;
+  box-shadow: none !important;
+}
+.master-light-surface main .preview-isolated .bg-slate-950 {
+  background-color: #020617 !important;
+}
+.master-light-surface main .preview-isolated .bg-slate-800 {
+  background-color: #1e293b !important;
+}
+.master-light-surface main .preview-isolated .text-white {
+  color: #ffffff !important;
+}
+.master-light-surface main .preview-isolated .text-slate-200 {
+  color: #e2e8f0 !important;
+}
+.master-light-surface main .preview-isolated .text-slate-400 {
+  color: #94a3b8 !important;
+}
+.master-light-surface main .preview-isolated .text-slate-500 {
+  color: #64748b !important;
+}
+
+@keyframes toastPopIn {
+  0% {
+    opacity: 0;
+    transform: scale(0.92) translateY(8px);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes toastCountdown {
+  0% {
+    transform: scaleX(1);
+  }
+  100% {
+    transform: scaleX(0);
+  }
+}
+
+.animate-toast-pop {
+  animation: toastPopIn 0.22s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-toast-countdown {
+  transform-origin: right center;
+  animation: toastCountdown 2.6s linear forwards;
+}
+
+/* Signature Template Motion System (GPU-accelerated, subtle & refined) */
+@keyframes tplFadeUp {
+  0% {
+    opacity: 0;
+    transform: translateY(18px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes tplKenBurns {
+  0% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+  50% {
+    transform: scale(1.075) translate3d(-1%, -0.8%, 0);
+  }
+  100% {
+    transform: scale(1) translate3d(0, 0, 0);
+  }
+}
+
+@keyframes tplFloatGentle {
+  0%, 100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-9px);
+  }
+}
+
+@keyframes tplMarqueeRTL {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(50%);
+  }
+}
+
+@keyframes tplMarqueeLTR {
+  0% {
+    transform: translateX(0);
+  }
+  100% {
+    transform: translateX(-50%);
+  }
+}
+
+@keyframes tplShimmer {
+  0% {
+    transform: translateX(-120%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+.tpl-fade-up {
+  animation: tplFadeUp 0.7s cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.tpl-fade-up-1 {
+  animation: tplFadeUp 0.75s cubic-bezier(0.16, 1, 0.3, 1) 0.12s both;
+}
+
+.tpl-fade-up-2 {
+  animation: tplFadeUp 0.8s cubic-bezier(0.16, 1, 0.3, 1) 0.24s both;
+}
+
+.tpl-ken-burns {
+  animation: tplKenBurns 22s ease-in-out infinite;
+  will-change: transform;
+}
+
+.tpl-float-gentle {
+  animation: tplFloatGentle 4.8s ease-in-out infinite;
+  will-change: transform;
+}
+
+.tpl-marquee-rtl {
+  display: flex;
+  width: max-content;
+  animation: tplMarqueeRTL 28s linear infinite;
+}
+
+.tpl-marquee-ltr {
+  display: flex;
+  width: max-content;
+  animation: tplMarqueeLTR 28s linear infinite;
+}
+
+.tpl-marquee-wrap:hover .tpl-marquee-rtl,
+.tpl-marquee-wrap:hover .tpl-marquee-ltr {
+  animation-play-state: paused;
+}
+
+.tpl-card-lift {
+  transition: transform 0.32s cubic-bezier(0.16, 1, 0.3, 1), box-shadow 0.32s ease, border-color 0.25s ease;
+}
+
+.tpl-card-lift:hover {
+  transform: translateY(-4px);
+}
+
+.tpl-arch-row {
+  transition: padding-inline-start 0.3s cubic-bezier(0.16, 1, 0.3, 1), border-color 0.25s ease, background-color 0.25s ease;
+}
+
+.tpl-arch-row:hover {
+  padding-inline-start: 1.25rem;
+}
+
+.tpl-shimmer-bar {
+  position: relative;
+  overflow: hidden;
+}
+
+.tpl-shimmer-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  width: 45%;
+  background: linear-gradient(90deg, transparent, rgba(255, 255, 255, 0.18), transparent);
+  animation: tplShimmer 3.6s ease-in-out infinite;
+  pointer-events: none;
+}
+
+/* SitePilot Landing Scroll-Reveal & Ambient Motion System */
+@keyframes spHeroFloat {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  50% {
+    transform: translate3d(0, -6px, 0);
+  }
+}
+
+@keyframes spShapeDrift {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  50% {
+    transform: translate3d(14px, -16px, 0) scale(1.04);
+  }
+}
+
+@keyframes spShapeDriftSlow {
+  0%, 100% {
+    transform: translate3d(0, 0, 0) rotate(0deg);
+  }
+  50% {
+    transform: translate3d(-12px, 12px, 0) rotate(6deg);
+  }
+}
+
+.sp-hero-float {
+  animation: spHeroFloat 6.4s ease-in-out infinite;
+  will-change: transform;
+}
+
+.sp-shape-drift {
+  animation: spShapeDrift 11s ease-in-out infinite;
+  will-change: transform;
+}
+
+.sp-shape-drift-slow {
+  animation: spShapeDriftSlow 15s ease-in-out infinite;
+  will-change: transform;
+}
+
+.sp-reveal {
+  opacity: 0;
+  will-change: transform, opacity;
+  transition-property: opacity, transform;
+  transition-duration: 0.52s;
+  transition-timing-function: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.sp-reveal-up {
+  transform: translate3d(0, 28px, 0);
+}
+
+.sp-reveal-down {
+  transform: translate3d(0, -22px, 0);
+}
+
+.sp-reveal-left {
+  transform: translate3d(-32px, 0, 0);
+}
+
+.sp-reveal-right {
+  transform: translate3d(32px, 0, 0);
+}
+
+.sp-reveal-scale {
+  transform: scale(0.94) translate3d(0, 14px, 0);
+}
+
+.sp-reveal.is-visible {
+  opacity: 1;
+  transform: translate3d(0, 0, 0) scale(1);
+}
+
+.sp-progress-bar {
+  transform: scaleX(0);
+  transition: transform 1.15s cubic-bezier(0.16, 1, 0.3, 1);
+  will-change: transform;
+}
+
+.sp-progress-bar.is-visible {
+  transform: scaleX(1);
+}
+
+.sp-hero-mask {
+  -webkit-mask-image: radial-gradient(ellipse 84% 82% at 50% 50%, #000 54%, rgba(0, 0, 0, 0.35) 78%, transparent 98%);
+  mask-image: radial-gradient(ellipse 84% 82% at 50% 50%, #000 54%, rgba(0, 0, 0, 0.35) 78%, transparent 98%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tpl-fade-up,
+  .tpl-fade-up-1,
+  .tpl-fade-up-2,
+  .tpl-ken-burns,
+  .tpl-float-gentle,
+  .tpl-marquee-rtl,
+  .tpl-marquee-ltr,
+  .tpl-shimmer-bar::after,
+  .sp-hero-float,
+  .sp-shape-drift,
+  .sp-shape-drift-slow,
+  .sp-tab-enter {
+    animation: none !important;
+  }
+
+  .sp-reveal,
+  .sp-reveal-up,
+  .sp-reveal-down,
+  .sp-reveal-left,
+  .sp-reveal-right,
+  .sp-reveal-scale {
+    opacity: 1 !important;
+    transform: none !important;
+    transition: none !important;
+  }
+
+  .sp-progress-bar {
+    transform: scaleX(1) !important;
+    transition: none !important;
+  }
+}
+
+@media print {
+  .no-print {
+    display: none !important;
+  }
+}

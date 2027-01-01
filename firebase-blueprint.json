@@ -1,0 +1,265 @@
+{
+  "entities": {
+    "PlatformConfig": {
+      "title": "PlatformConfig",
+      "description": "Global platform settings, plans, modules, exchange rate, and Cloudinary folder config for Alaa Reklam sub-platform.",
+      "type": "object",
+      "properties": {
+        "platformName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "parentBrandName": { "type": "string", "maxLength": 160 },
+        "mainStoreUrl": { "type": "string", "maxLength": 300 },
+        "supportWhatsapp": { "type": "string", "maxLength": 32 },
+        "currencyDefault": { "type": "string", "enum": ["USD", "TRY"] },
+        "usdToTryRate": { "type": "number" },
+        "trialEnabled": { "type": "boolean" },
+        "defaultTrialDays": { "type": "number" },
+        "cloudinaryCloudName": { "type": "string", "maxLength": 120 },
+        "cloudinaryUploadPreset": { "type": "string", "maxLength": 120 },
+        "cloudinaryRootFolder": { "type": "string", "maxLength": 160 },
+        "seoTitle": { "type": "string", "maxLength": 180 },
+        "seoDescription": { "type": "string", "maxLength": 400 },
+        "seoKeywords": { "type": "string", "maxLength": 300 },
+        "hiddenPresetIds": { "type": "array" },
+        "featuredTenantIds": { "type": "array" },
+        "deletedTenantIds": { "type": "array" },
+        "plans": { "type": "array" },
+        "modules": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["platformName", "currencyDefault", "usdToTryRate", "defaultTrialDays", "updatedAt"]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized Super Admin registry entry.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "email": { "type": "string", "format": "email", "maxLength": 160 },
+        "role": { "type": "string", "enum": ["super_admin"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "email", "role", "createdAt"]
+    },
+    "TenantStorefront": {
+      "title": "TenantStorefront",
+      "description": "Public business storefront configuration for an isolated subsite under Alaa Reklam.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "slug": { "type": "string", "minLength": 2, "maxLength": 80, "pattern": "^[a-z0-9\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "customDomain": { "type": "string", "maxLength": 160 },
+        "name": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "nameTR": { "type": "string", "maxLength": 140 },
+        "nameEN": { "type": "string", "maxLength": 140 },
+        "tagline": { "type": "string", "maxLength": 240 },
+        "taglineTR": { "type": "string", "maxLength": 240 },
+        "taglineEN": { "type": "string", "maxLength": 240 },
+        "category": { "type": "string", "maxLength": 80 },
+        "description": { "type": "string", "maxLength": 1500 },
+        "descriptionTR": { "type": "string", "maxLength": 1500 },
+        "descriptionEN": { "type": "string", "maxLength": 1500 },
+        "seoTitle": { "type": "string", "maxLength": 180 },
+        "seoDescription": { "type": "string", "maxLength": 400 },
+        "seoKeywords": { "type": "string", "maxLength": 300 },
+        "ga4MeasurementId": { "type": "string", "maxLength": 32 },
+        "metaPixelId": { "type": "string", "maxLength": 32 },
+        "tiktokPixelId": { "type": "string", "maxLength": 40 },
+        "promoBannerEnabled": { "type": "boolean" },
+        "promoBannerText": { "type": "string", "maxLength": 180 },
+        "promoBannerBg": { "type": "string", "maxLength": 32 },
+        "promoBannerLink": { "type": "string", "maxLength": 300 },
+        "promoBannerExpiresAt": { "type": "string", "maxLength": 20 },
+        "visitInsights": { "type": "object" },
+        "city": { "type": "string", "maxLength": 120 },
+        "address": { "type": "string", "maxLength": 300 },
+        "phone": { "type": "string", "maxLength": 40 },
+        "whatsapp": { "type": "string", "maxLength": 40 },
+        "socialUrl": { "type": "string", "maxLength": 300 },
+        "socialLinks": { "type": "object" },
+        "coverImage": { "type": "string", "maxLength": 100000 },
+        "logoInitials": { "type": "string", "maxLength": 12 },
+        "templateId": { "type": "string", "enum": ["corporate-store", "medical-clinic", "luxury-salon", "hospitality-cafe", "real-estate-pro", "print-studio", "education-academy", "consulting-law", "executive-advisory", "specialty-cafe", "pediatric-dental", "classic-motors", "wellness-product", "industrial-energy", "architecture-studio", "retro-cyberpunk"] },
+        "theme": { "type": "string", "enum": ["light-clinic", "dark-luxury", "emerald-modern", "royal-warm"] },
+        "fontFamily": { "type": "string", "enum": ["Cairo", "Tajawal", "Alexandria", "Noto Sans Arabic", "Rubik"] },
+        "accentColor": { "type": "string", "maxLength": 32 },
+        "backgroundColor": { "type": "string", "maxLength": 32 },
+        "defaultLanguage": { "type": "string", "enum": ["ar", "tr", "en"] },
+        "turkishEnabled": { "type": "boolean" },
+        "englishEnabled": { "type": "boolean" },
+        "reviewsEnabled": { "type": "boolean" },
+        "staffBookingEnabled": { "type": "boolean" },
+        "menuCatalogEnabled": { "type": "boolean" },
+        "offersFaqEnabled": { "type": "boolean" },
+        "planId": { "type": "string", "enum": ["starter", "booking_pro", "enterprise"] },
+        "permissions": { "type": "object" },
+        "subscriptionStatus": { "type": "string", "enum": ["active", "suspended"] },
+        "subscriptionEnd": { "type": "string", "maxLength": 32 },
+        "createdAt": { "type": "string", "maxLength": 40 },
+        "visitCount": { "type": "number" },
+        "services": { "type": "array" },
+        "gallery": { "type": "array" },
+        "reviews": { "type": "array" },
+        "staffMembers": { "type": "array" },
+        "catalogItems": { "type": "array" },
+        "offers": { "type": "array" },
+        "faqs": { "type": "array" },
+        "schedule": { "type": "object" },
+        "customHtml": { "type": "string", "maxLength": 380000 },
+        "useCustomHtml": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "slug", "name", "category", "planId", "subscriptionStatus", "subscriptionEnd", "updatedAt"]
+    },
+    "TenantPrivate": {
+      "title": "TenantPrivate",
+      "description": "Private owner metadata and email isolated from public storefronts.",
+      "type": "object",
+      "properties": {
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "ownerEmail": { "type": "string", "format": "email", "maxLength": 160 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["tenantId", "ownerEmail", "updatedAt"]
+    },
+    "Booking": {
+      "title": "Booking",
+      "description": "Customer appointment booking scoped strictly under a tenant subcollection.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "referenceCode": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "serviceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "serviceTitle": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "serviceDuration": { "type": "number" },
+        "staffMemberId": { "type": "string", "maxLength": 128 },
+        "staffMemberName": { "type": "string", "maxLength": 120 },
+        "visitType": { "type": "string", "enum": ["in_person", "online", "home_visit"] },
+        "priceTRY": { "type": "number" },
+        "priceUSD": { "type": "number" },
+        "date": { "type": "string", "minLength": 8, "maxLength": 20 },
+        "time": { "type": "string", "minLength": 4, "maxLength": 10 },
+        "customerName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "customerPhone": { "type": "string", "minLength": 5, "maxLength": 40 },
+        "notes": { "type": "string", "maxLength": 600 },
+        "status": { "type": "string", "enum": ["pending", "confirmed", "completed", "cancelled"] },
+        "source": { "type": "string", "enum": ["online", "manual"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "referenceCode", "serviceId", "serviceTitle", "date", "time", "customerName", "customerPhone", "status", "source", "createdAt"]
+    },
+    "Invoice": {
+      "title": "Invoice",
+      "description": "Platform subscription invoice managed by Super Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "invoiceNumber": { "type": "string", "minLength": 3, "maxLength": 40 },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "maxLength": 128 },
+        "tenantName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "planId": { "type": "string", "enum": ["starter", "booking_pro", "enterprise"] },
+        "planName": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "amountTRY": { "type": "number" },
+        "paymentMethod": { "type": "string", "maxLength": 60 },
+        "status": { "type": "string", "enum": ["paid", "pending", "overdue"] },
+        "periodLabel": { "type": "string", "maxLength": 120 },
+        "issuedAt": { "type": "string", "maxLength": 32 },
+        "notes": { "type": "string", "maxLength": 400 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "invoiceNumber", "tenantId", "tenantName", "planId", "amountTRY", "status", "issuedAt", "createdAt"]
+    },
+    "RenewalRequest": {
+      "title": "RenewalRequest",
+      "description": "Subscription renewal or upgrade request submitted by a tenant owner.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tenantName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "requestedPlanId": { "type": "string", "enum": ["starter", "booking_pro", "enterprise"] },
+        "months": { "type": "number" },
+        "note": { "type": "string", "maxLength": 500 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "tenantName", "requestedPlanId", "months", "status", "createdAt"]
+    },
+    "SupportTicket": {
+      "title": "SupportTicket",
+      "description": "Direct support ticket between a site owner and Super Admin.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "tenantId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerUid": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "tenantName": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "subject": { "type": "string", "minLength": 2, "maxLength": 180 },
+        "message": { "type": "string", "minLength": 2, "maxLength": 2000 },
+        "status": { "type": "string", "enum": ["open", "replied", "closed"] },
+        "priority": { "type": "string", "enum": ["normal", "urgent"] },
+        "reply": { "type": "string", "maxLength": 2000 },
+        "repliedAt": { "type": "string", "maxLength": 40 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "tenantId", "ownerUid", "tenantName", "subject", "message", "status", "priority", "createdAt"]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable Super Admin security and operations log entry.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actor": { "type": "string", "minLength": 1, "maxLength": 120 },
+        "action": { "type": "string", "minLength": 1, "maxLength": 140 },
+        "target": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "details": { "type": "string", "maxLength": 500 },
+        "severity": { "type": "string", "enum": ["info", "success", "warning"] },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actor", "action", "target", "severity", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/platformConfig/{configId}": {
+      "schema": { "$ref": "#/entities/PlatformConfig" },
+      "description": "Public platform configuration document (configId = 'public')."
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Authorized Super Admin documents keyed by Firebase Auth UID."
+    },
+    "/tenants/{tenantId}": {
+      "schema": { "$ref": "#/entities/TenantStorefront" },
+      "description": "Public tenant storefront records isolated per subsite."
+    },
+    "/tenantPrivate/{tenantId}": {
+      "schema": { "$ref": "#/entities/TenantPrivate" },
+      "description": "Private owner metadata and emails isolated from public reads."
+    },
+    "/tenants/{tenantId}/bookings/{bookingId}": {
+      "schema": { "$ref": "#/entities/Booking" },
+      "description": "Tenant-scoped customer appointment bookings."
+    },
+    "/invoices/{invoiceId}": {
+      "schema": { "$ref": "#/entities/Invoice" },
+      "description": "Platform subscription invoices."
+    },
+    "/renewalRequests/{requestId}": {
+      "schema": { "$ref": "#/entities/RenewalRequest" },
+      "description": "Tenant subscription renewal and upgrade requests."
+    },
+    "/supportTickets/{ticketId}": {
+      "schema": { "$ref": "#/entities/SupportTicket" },
+      "description": "Support tickets sent by site owners to Super Admin."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable Super Admin security audit log entries."
+    }
+  }
+}
