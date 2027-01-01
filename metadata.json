@@ -1,5 +1,5 @@
 {
-  "name": "WebSaaS Pro - منصة المواقع والحجوزات الذكية",
+  "name": "SitePilot - منصة المواقع والحجوزات الذكية",
   "description": "منصة سحابية متكاملة لإنشاء المواقع التعريفية الذكية وأنظمة حجز المواعيد لكافة المهن مع لوحة تحكم CMS وإدارة الدومينات",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]

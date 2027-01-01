@@ -22,6 +22,8 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
+const ISOLATED_FIRESTORE_DB_ID = 'ai-studio-websaaspro-a5bfc592-f9c4-47f5-8315-103294b3ea8b';
+const GEMINI_FAST_MODEL = 'gemini-3.5-flash-lite';
 const SUPER_ADMIN_EMAIL = (
   process.env.SUPER_ADMIN_EMAIL ||
   process.env.VITE_SUPER_ADMIN_EMAIL ||
@@ -163,13 +165,92 @@ function timingSafeCompare(a: string, b: string): boolean {
   return crypto.timingSafeEqual(bufA, bufB);
 }
 
+const ADMIN_UID_CACHE_TTL_MS = 60_000;
+const adminUidCache = new Map<string, { isAdmin: boolean; expiresAt: number }>();
+
+function resolveIsolatedDatabaseId(): string {
+  const configured = (firebaseConfig.firestoreDatabaseId || '').trim();
+  if (!configured || configured.toLowerCase() === '(default)' || configured.toLowerCase() === 'default') {
+    return ISOLATED_FIRESTORE_DB_ID;
+  }
+  return configured;
+}
+
+async function ensureAdminAppInitialized() {
+  const { getApp, getApps, initializeApp } = await import('firebase-admin/app');
+  if (getApps().length > 0) {
+    return getApp();
+  }
+  const projectId = (firebaseConfig.projectId || '').trim();
+  return initializeApp(projectId ? { projectId } : undefined);
+}
+
+async function getAdminFirestoreDb() {
+  const adminApp = await ensureAdminAppInitialized();
+  const { getFirestore } = await import('firebase-admin/firestore');
+  return getFirestore(adminApp, resolveIsolatedDatabaseId());
+}
+
+async function getAdminAuthInstance() {
+  const adminApp = await ensureAdminAppInitialized();
+  const { getAuth } = await import('firebase-admin/auth');
+  return getAuth(adminApp);
+}
+
+function hasAdminClaimRecord(claims: Record<string, unknown> | undefined | null): boolean {
+  if (!claims) return false;
+  return (
+    claims.isMaster === true ||
+    claims.admin === true ||
+    (typeof claims.role === 'string' && claims.role.trim().toLowerCase() === 'super_admin')
+  );
+}
+
+async function isAdminUidInFirestore(uid: string): Promise<boolean> {
+  if (!uid || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return false;
+  const now = Date.now();
+  const cached = adminUidCache.get(uid);
+  if (cached && cached.expiresAt > now) {
+    return cached.isAdmin;
+  }
+  try {
+    const db = await getAdminFirestoreDb();
+    const snap = await db.collection('admins').doc(uid).get();
+    const isAdmin = snap.exists;
+    if (adminUidCache.size > 200) adminUidCache.clear();
+    adminUidCache.set(uid, { isAdmin, expiresAt: now + ADMIN_UID_CACHE_TTL_MS });
+    return isAdmin;
+  } catch {
+    return false;
+  }
+}
+
 async function verifyFirebaseUserBearer(
   req: Request
-): Promise<{ email: string; uid: string; emailVerified: boolean } | null> {
+): Promise<{ email: string; uid: string; emailVerified: boolean; isAdmin: boolean } | null> {
   const authHeader = req.headers.authorization || '';
   if (!authHeader.startsWith('Bearer ')) return null;
   const idToken = authHeader.slice(7).trim();
   if (!idToken || idToken.length > 4096) return null;
+
+  try {
+    const adminAuth = await getAdminAuthInstance();
+    const decoded = await adminAuth.verifyIdToken(idToken);
+    const email = (decoded.email || '').trim();
+    const emailVerified = decoded.email_verified === true;
+    const isAdmin =
+      (emailVerified && email.toLowerCase() === SUPER_ADMIN_EMAIL) ||
+      hasAdminClaimRecord(decoded as unknown as Record<string, unknown>) ||
+      (emailVerified && (await isAdminUidInFirestore(decoded.uid)));
+    return {
+      email,
+      uid: decoded.uid,
+      emailVerified,
+      isAdmin,
+    };
+  } catch {
+    // Fallback to Identity Toolkit REST lookup in sandbox environments without ADC
+  }
 
   try {
     const resp = await fetch(
@@ -184,14 +265,33 @@ async function verifyFirebaseUserBearer(
     );
     if (!resp.ok) return null;
     const data = (await resp.json()) as {
-      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        customAttributes?: string;
+      }>;
     };
     const user = data.users?.[0];
     if (user && user.localId && user.email) {
+      let parsedClaims: Record<string, unknown> | null = null;
+      if (typeof user.customAttributes === 'string' && user.customAttributes.trim()) {
+        try {
+          parsedClaims = JSON.parse(user.customAttributes) as Record<string, unknown>;
+        } catch {
+          parsedClaims = null;
+        }
+      }
+      const emailVerified = user.emailVerified === true;
+      const isAdmin =
+        (emailVerified && user.email.toLowerCase() === SUPER_ADMIN_EMAIL) ||
+        hasAdminClaimRecord(parsedClaims) ||
+        (emailVerified && (await isAdminUidInFirestore(user.localId)));
       return {
         email: user.email,
         uid: user.localId,
-        emailVerified: user.emailVerified === true,
+        emailVerified,
+        isAdmin,
       };
     }
     return null;
@@ -202,11 +302,7 @@ async function verifyFirebaseUserBearer(
 
 async function verifySuperAdminBearer(req: Request): Promise<{ email: string; uid: string } | null> {
   const user = await verifyFirebaseUserBearer(req);
-  if (
-    user &&
-    user.emailVerified === true &&
-    user.email.toLowerCase() === SUPER_ADMIN_EMAIL
-  ) {
+  if (user && user.isAdmin) {
     return { email: user.email, uid: user.uid };
   }
   return null;
@@ -214,23 +310,6 @@ async function verifySuperAdminBearer(req: Request): Promise<{ email: string; ui
 
 const TENANT_EXISTS_CACHE_TTL_MS = 60_000;
 const tenantExistsCache = new Map<string, { exists: boolean; expiresAt: number }>();
-
-async function getAdminFirestoreDb() {
-  const { getApps } = await import('firebase-admin/app');
-  const { getFirestore } = await import('firebase-admin/firestore');
-  if (getApps().length === 0) return null;
-  const adminApp = getApps()[0];
-  return firebaseConfig.firestoreDatabaseId && firebaseConfig.firestoreDatabaseId !== '(default)'
-    ? getFirestore(adminApp, firebaseConfig.firestoreDatabaseId)
-    : getFirestore(adminApp);
-}
-
-async function getAdminAuthInstance() {
-  const { getApps } = await import('firebase-admin/app');
-  const { getAuth } = await import('firebase-admin/auth');
-  if (getApps().length === 0) return null;
-  return getAuth(getApps()[0]);
-}
 
 async function checkTenantExistsInFirestore(
   db: NonNullable<Awaited<ReturnType<typeof getAdminFirestoreDb>>>,
@@ -251,27 +330,25 @@ async function checkTenantExistsInFirestore(
 }
 
 async function verifyTenantOwnershipOrAdmin(
-  user: { email: string; uid: string; emailVerified: boolean },
+  user: { email: string; uid: string; emailVerified: boolean; isAdmin?: boolean },
   tenantId: string
 ): Promise<{ allowed: boolean; status: number; error?: string; tenantName?: string }> {
-  if (!user.emailVerified) {
+  const isAdmin =
+    user.isAdmin === true ||
+    (user.emailVerified &&
+      (user.email.toLowerCase() === SUPER_ADMIN_EMAIL || (await isAdminUidInFirestore(user.uid))));
+  if (!isAdmin && !user.emailVerified) {
     return {
       allowed: false,
       status: 403,
       error: 'يرجى توثيق بريدك الإلكتروني أولاً قبل تنفيذ هذه العملية.',
     };
   }
-  const isAdmin = user.email.toLowerCase() === SUPER_ADMIN_EMAIL;
   if (!/^[a-zA-Z0-9_-]{3,80}$/.test(tenantId)) {
     return { allowed: false, status: 400, error: 'معرّف الموقع غير صالح.' };
   }
   try {
     const db = await getAdminFirestoreDb();
-    if (!db) {
-      return isAdmin
-        ? { allowed: true, status: 200 }
-        : { allowed: false, status: 503, error: 'تعذّر التحقق من ملكية الموقع حالياً.' };
-    }
     const snap = await db.collection('tenants').doc(tenantId).get();
     if (!snap.exists) {
       return isAdmin
@@ -1495,15 +1572,29 @@ async function applyDynamicSeoToHtml(req: Request, rawHtml: string): Promise<str
     const isBioQuery = String(req.query.view || '').trim().toLowerCase() === 'bio';
     const validSlug = /^[a-z0-9-]{2,80}$/.test(slugQuery) ? slugQuery : '';
 
-    // Check if request host might be a client custom domain (skip localhost / run.app platform hosts)
+    // Check if request host might be a client custom domain (skip platform & local hosts)
+    let appUrlHost = '';
+    try {
+      const rawAppUrl = (process.env.APP_URL || '').trim();
+      if (rawAppUrl) {
+        appUrlHost = new URL(rawAppUrl).hostname.toLowerCase().replace(/^www\./, '');
+      }
+    } catch {
+      appUrlHost = '';
+    }
+    const normalizedHost = rawHost.toLowerCase().replace(/^www\./, '');
     const isLikelyCustomDomain =
-      Boolean(rawHost) &&
+      Boolean(normalizedHost) &&
       !validSlug &&
-      rawHost !== 'localhost' &&
-      rawHost !== '127.0.0.1' &&
-      !rawHost.endsWith('.run.app') &&
-      !rawHost.endsWith('.web.app') &&
-      !rawHost.endsWith('.firebaseapp.com');
+      normalizedHost !== 'localhost' &&
+      normalizedHost !== '127.0.0.1' &&
+      normalizedHost !== 'sitepilot.alaareklam.com' &&
+      normalizedHost !== 'alaareklam.com' &&
+      !normalizedHost.endsWith('.alaareklam.com') &&
+      (!appUrlHost || normalizedHost !== appUrlHost) &&
+      !normalizedHost.endsWith('.run.app') &&
+      !normalizedHost.endsWith('.web.app') &&
+      !normalizedHost.endsWith('.firebaseapp.com');
 
     let matchedTenant: Record<string, unknown> | null = null;
     if (validSlug) {
@@ -1664,7 +1755,41 @@ async function startServer() {
       },
     } as compression.CompressionOptions & { brotli?: { params?: Record<number, number> } })
   );
+  const explicitCorsOrigins = new Set<string>([
+    'https://sitepilot.alaareklam.com',
+    'https://alaareklam.com',
+  ]);
+  const envAppOriginRaw = (process.env.APP_URL || '').trim();
+  if (envAppOriginRaw) {
+    try {
+      explicitCorsOrigins.add(new URL(envAppOriginRaw).origin);
+    } catch {
+      // ignore invalid APP_URL
+    }
+  }
+  if (process.env.NODE_ENV !== 'production') {
+    explicitCorsOrigins.add(`http://localhost:${PORT}`);
+    explicitCorsOrigins.add(`http://127.0.0.1:${PORT}`);
+  }
+
+  const cspHeaderValue = [
+    "default-src 'self'",
+    "base-uri 'self'",
+    "object-src 'none'",
+    "worker-src 'self'",
+    "script-src 'self' 'unsafe-inline' https://apis.google.com https://cdn.tailwindcss.com https://www.googletagmanager.com https://connect.facebook.net https://analytics.tiktok.com https://www.google.com https://www.gstatic.com https://challenges.cloudflare.com",
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com",
+    "font-src 'self' data: https://fonts.gstatic.com",
+    "img-src 'self' data: blob: https:",
+    "connect-src 'self' https://*.googleapis.com https://*.firebaseapp.com https://*.firebaseio.com https://*.cloudfunctions.net https://api.cloudinary.com https://res.cloudinary.com https://www.google-analytics.com https://region1.google-analytics.com https://analytics.tiktok.com https://www.facebook.com https://sitepilot.alaareklam.com https://alaareklam.com",
+    "frame-src 'self' https://*.firebaseapp.com https://accounts.google.com https://www.google.com https://challenges.cloudflare.com",
+    "form-action 'self' https://alaareklam.com https://sitepilot.alaareklam.com",
+  ].join('; ');
+
   app.use((req, res, next) => {
+    res.setHeader('Content-Security-Policy', cspHeaderValue);
+    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
+    res.setHeader('X-Frame-Options', 'SAMEORIGIN');
     res.setHeader('X-Content-Type-Options', 'nosniff');
     res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
     res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
@@ -1677,6 +1802,30 @@ async function startServer() {
       } else if (req.path.startsWith('/stock/')) {
         res.setHeader('Cache-Control', 'public, max-age=604800, stale-while-revalidate=86400');
       }
+    }
+    next();
+  });
+
+  app.use('/api', (req, res, next) => {
+    const reqOrigin = typeof req.headers.origin === 'string' ? req.headers.origin.trim() : '';
+    if (reqOrigin) {
+      res.setHeader('Vary', 'Origin');
+      const { origin: currentReqOrigin } = getEffectivePublicOrigin(req);
+      const isAllowedOrigin =
+        explicitCorsOrigins.has(reqOrigin) ||
+        (Boolean(currentReqOrigin) && reqOrigin === currentReqOrigin);
+      if (!isAllowedOrigin) {
+        res.status(403).json({ error: 'CORS origin not allowed.' });
+        return;
+      }
+      res.setHeader('Access-Control-Allow-Origin', reqOrigin);
+      res.setHeader('Access-Control-Allow-Credentials', 'true');
+      res.setHeader('Access-Control-Allow-Methods', 'GET,POST,PUT,PATCH,DELETE,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Sync-Api-Key');
+    }
+    if (req.method === 'OPTIONS') {
+      res.status(204).end();
+      return;
     }
     next();
   });
@@ -2005,6 +2154,15 @@ async function startServer() {
           const f = cfgJson.fields || {};
           const rate = readFsNum(f.usdToTryRate);
           if (rate >= 1 && rate <= 10000) usdToTryRate = rate;
+          const readStringList = (field: unknown, maxItems: number): string[] => {
+            const decoded = decodeFirestoreRestValue(field);
+            if (!Array.isArray(decoded)) return [];
+            return decoded
+              .filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+              .map((item) => item.trim())
+              .slice(0, maxItems);
+          };
+
           platformSettings = {
             platformName: readFsStr(f.platformName) || 'SitePilot',
             parentBrandName: readFsStr(f.parentBrandName),
@@ -2020,15 +2178,17 @@ async function startServer() {
             seoTitle: readFsStr(f.seoTitle),
             seoDescription: readFsStr(f.seoDescription),
             seoKeywords: readFsStr(f.seoKeywords),
-            hiddenPresetIds: [],
-            featuredTenantIds: [],
-            deletedTenantIds: [],
+            hiddenPresetIds: readStringList(f.hiddenPresetIds, 50),
+            featuredTenantIds: readStringList(f.featuredTenantIds, 50),
+            deletedTenantIds: readStringList(f.deletedTenantIds, 100),
           };
-          if ((f.plans as Record<string, any>)?.arrayValue?.values) {
-            plans = (f.plans as Record<string, any>).arrayValue.values.map((v: any) => v.mapValue?.fields || v);
+          const decodedPlans = decodeFirestoreRestValue(f.plans);
+          if (Array.isArray(decodedPlans)) {
+            plans = decodedPlans.filter((v) => v && typeof v === 'object');
           }
-          if ((f.modules as Record<string, any>)?.arrayValue?.values) {
-            modules = (f.modules as Record<string, any>).arrayValue.values.map((v: any) => v.mapValue?.fields || v);
+          const decodedModules = decodeFirestoreRestValue(f.modules);
+          if (Array.isArray(decodedModules)) {
+            modules = decodedModules.filter((v) => v && typeof v === 'object');
           }
         }
 
@@ -2488,10 +2648,24 @@ async function startServer() {
       return;
     }
 
-    const safeData =
-      data && typeof data === 'object' && !Array.isArray(data)
-        ? JSON.parse(JSON.stringify(data).slice(0, 8000))
-        : {};
+    let safeData: Record<string, unknown> = {};
+    if (data !== undefined && data !== null) {
+      if (typeof data !== 'object' || Array.isArray(data)) {
+        res.status(400).json({ error: 'بيانات الحدث (data) يجب أن تكون كائناً صالحاً.' });
+        return;
+      }
+      try {
+        const serialized = JSON.stringify(data);
+        if (serialized.length > 8000) {
+          res.status(400).json({ error: 'حجم بيانات الحدث يتجاوز الحد الأقصى المسموح (8000 حرف).' });
+          return;
+        }
+        safeData = JSON.parse(serialized) as Record<string, unknown>;
+      } catch {
+        res.status(400).json({ error: 'تعذّر قراءة بيانات الحدث (JSON غير صالح).' });
+        return;
+      }
+    }
 
     const result = await forwardToMainSite('/api/subsites/event', {
       eventType: cleanEventType,
@@ -2601,9 +2775,14 @@ async function startServer() {
     const body = (req.body || {}) as Record<string, unknown>;
     const requestId = String(body.requestId || `ren-${Date.now()}`).trim().slice(0, 80);
     const tenantId = String(body.tenantId || '').trim().slice(0, 80);
+    const requestedPlanId = String(body.requestedPlanId || body.planId || '').trim().slice(0, 60);
     const months = Math.max(1, Math.min(36, Math.round(Number(body.months) || 1)));
     const plan: 'monthly' | 'yearly' =
       body.plan === 'yearly' || months >= 12 ? 'yearly' : 'monthly';
+    const addons = Array.isArray(body.addons)
+      ? body.addons.slice(0, 20).map((a) => String(a || '').trim().slice(0, 100)).filter(Boolean)
+      : [];
+    const note = String(body.note || body.notes || '').trim().slice(0, 500);
     const rawAmount = Number(body.amount ?? body.amountTRY ?? body.amountUSD ?? 0);
     const amount = Number.isFinite(rawAmount) ? Math.min(500_000, Math.max(0, rawAmount)) : 0;
     const transactionId = String(
@@ -2629,10 +2808,22 @@ async function startServer() {
         ok: false,
         autoActivated: false,
         code: 'RESTAURANT_ID_NOT_CONFIGURED',
-        error: 'معرّف الربط ALAA_SUBSITE_RESTAURANT_ID غير مضاف بعد في إعدادات Secrets للخادم.',
+        error:
+          'متغير البيئة الإلزامي ALAA_SUBSITE_RESTAURANT_ID غير مهيأ على الخادم. يرجى ضبطه في Secrets أو .env وفقاً لدليل DEPLOYMENT.md لإرسال طلبات التجديد إلى alaareklam.com.',
       });
       return;
     }
+
+    const renewalMetadata = {
+      requestId,
+      tenantId,
+      requestedPlanId: requestedPlanId || plan,
+      months,
+      addons,
+      note,
+      submittedAt: new Date().toISOString(),
+    };
+    console.info('[RenewSubscription] Pending renewal request:', JSON.stringify(renewalMetadata));
 
     const result = await forwardToMainSite('/api/v1/saas/renew-subscription', {
       restaurantId,
@@ -2640,9 +2831,14 @@ async function startServer() {
       ownerUid: user.uid,
       email: user.email,
       plan,
+      requestedPlanId: requestedPlanId || plan,
+      months,
+      addons,
+      note,
       amount,
       transactionId,
       paymentReference: transactionId,
+      metadata: renewalMetadata,
     });
 
     if (result.errorCode) {
@@ -2671,6 +2867,7 @@ async function startServer() {
       autoActivated: false,
       upstreamStatus: result.status,
       message: 'تم إرسال طلب تجديد الاشتراك بنجاح وهو بانتظار موافقة المدير العام (لا يتم التفعيل تلقائياً).',
+      renewalMetadata,
       data: result.data,
     });
   });
@@ -2902,7 +3099,21 @@ async function startServer() {
         ? (upstreamData.data as Record<string, unknown>)
         : null;
 
-    const upstreamUser =
+    const resolvedIsMaster =
+      upstreamData.isMaster === true ||
+      nestedData?.isMaster === true ||
+      (upstreamData.user &&
+      typeof upstreamData.user === 'object' &&
+      !Array.isArray(upstreamData.user)
+        ? (upstreamData.user as Record<string, unknown>).isMaster === true
+        : false) ||
+      (nestedData?.user &&
+      typeof nestedData.user === 'object' &&
+      !Array.isArray(nestedData.user)
+        ? (nestedData.user as Record<string, unknown>).isMaster === true
+        : false);
+
+    const baseUpstreamUser: Record<string, unknown> | null =
       upstreamData.user && typeof upstreamData.user === 'object' && !Array.isArray(upstreamData.user)
         ? (upstreamData.user as Record<string, unknown>)
         : nestedData?.user && typeof nestedData.user === 'object' && !Array.isArray(nestedData.user)
@@ -2915,15 +3126,22 @@ async function startServer() {
           }
         : null;
 
+    const upstreamUser: Record<string, unknown> | null = baseUpstreamUser
+      ? { ...baseUpstreamUser, isMaster: resolvedIsMaster }
+      : resolvedIsMaster
+      ? { isMaster: true }
+      : null;
+
     let customToken: string | undefined;
     const upstreamUid =
       upstreamUser && typeof upstreamUser.uid === 'string' ? upstreamUser.uid.trim() : '';
     if (upstreamUid && upstreamUid.length <= 128) {
       try {
         const adminAuth = await getAdminAuthInstance();
-        if (adminAuth) {
-          customToken = await adminAuth.createCustomToken(upstreamUid);
-        }
+        customToken = await adminAuth.createCustomToken(
+          upstreamUid,
+          resolvedIsMaster ? { isMaster: true, role: 'super_admin' } : undefined
+        );
       } catch (err) {
         console.error('[SSO] Failed to create Firebase custom token:', err);
       }
@@ -2932,6 +3150,7 @@ async function startServer() {
     res.json({
       ok: true,
       verified: true,
+      isMaster: resolvedIsMaster,
       user: upstreamUser,
       ...(customToken ? { customToken } : {}),
     });
@@ -3118,7 +3337,7 @@ ${cleanNotes || 'لا توجد تفاصيل إضافية — ابتكر خدما
       let timer: ReturnType<typeof setTimeout> | undefined;
       const interaction = await Promise.race([
         ai.interactions.create({
-          model: 'gemini-3.5-flash-lite',
+          model: GEMINI_FAST_MODEL,
           store: false,
           input: prompt,
           response_format: {
@@ -3204,7 +3423,7 @@ ${leanInput}`;
       let timer: ReturnType<typeof setTimeout> | undefined;
       const interaction = await Promise.race([
         ai.interactions.create({
-          model: 'gemini-3.5-flash-lite',
+          model: GEMINI_FAST_MODEL,
           store: false,
           input: prompt,
           response_format: {
@@ -3712,7 +3931,7 @@ ${meta.visibleText.slice(0, 4500)}
         let timer: ReturnType<typeof setTimeout> | undefined;
         const interaction = await Promise.race([
           ai.interactions.create({
-            model: 'gemini-3.5-flash-lite',
+            model: GEMINI_FAST_MODEL,
             store: false,
             input: prompt,
           }),
@@ -3735,7 +3954,7 @@ ${meta.visibleText.slice(0, 4500)}
           res.status(502).json({ error: 'لم يُرجع الذكاء الاصطناعي تصميماً كاملاً. حاول مرة أخرى.' });
           return;
         }
-        finalHtml = rawAiHtml;
+        finalHtml = sanitizeAndAbsolutizeClonedHtml(rawAiHtml, page.finalUrl, []);
       } else {
         finalHtml = sanitizeAndAbsolutizeClonedHtml(page.text, page.finalUrl, inlinedCssBlocks);
 
@@ -3950,7 +4169,7 @@ ${
       let timer: ReturnType<typeof setTimeout> | undefined;
       const interaction = await Promise.race([
         ai.interactions.create({
-          model: 'gemini-helium',
+          model: GEMINI_FAST_MODEL,
           system_instruction: systemPrompt,
           input: multimodalInput.length === 1 ? textPrompt : multimodalInput,
           store: false,
@@ -4446,7 +4665,13 @@ ${
         const template = fs.readFileSync(indexPath, 'utf-8');
         const withSeo = await applyDynamicSeoToHtml(req, template);
         const html = await vite.transformIndexHtml(req.originalUrl, withSeo);
-        res.status(200).set({ 'Content-Type': 'text/html' }).end(html);
+        res
+          .status(200)
+          .set({
+            'Content-Type': 'text/html; charset=utf-8',
+            'Cache-Control': 'no-store',
+          })
+          .end(html);
       } catch (e) {
         next(e);
       }

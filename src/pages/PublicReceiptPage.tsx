@@ -52,7 +52,7 @@ export const PublicReceiptPage: React.FC<PublicReceiptPageProps> = ({ token }) =
   };
 
   return (
-    <div dir="rtl" className="min-h-screen bg-slate-950 text-slate-100 py-10 px-4">
+    <main id="main-content" dir="rtl" className="min-h-screen bg-slate-950 text-slate-100 py-10 px-4">
       {loading ? (
         <div className="max-w-md mx-auto mt-20 rounded-2xl border border-slate-800 bg-slate-900 p-8 text-center space-y-3">
           <Loader2 className="w-8 h-8 mx-auto text-emerald-500 animate-spin" />
@@ -89,6 +89,6 @@ export const PublicReceiptPage: React.FC<PublicReceiptPageProps> = ({ token }) =
           </button>
         </div>
       )}
-    </div>
+    </main>
   );
 };

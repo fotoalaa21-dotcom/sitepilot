@@ -24,10 +24,11 @@ interface AuthLoginPortalProps {
   platformName: string;
   lang: AppLanguage;
   onChangeLang: (next: AppLanguage) => void;
-  onAuthenticated: (user: User) => void;
+  onAuthenticated: (user: User) => void | Promise<void>;
   onSwitchToRegister: () => void;
   onClose?: () => void;
   initialEmail?: string;
+  externalError?: string;
 }
 
 export const AuthLoginPortal: React.FC<AuthLoginPortalProps> = ({
@@ -38,6 +39,7 @@ export const AuthLoginPortal: React.FC<AuthLoginPortalProps> = ({
   onSwitchToRegister,
   onClose,
   initialEmail = '',
+  externalError = '',
 }) => {
   const isLTR = lang === 'tr' || lang === 'en';
   const tr = (ar: string, trText: string, enText: string) =>
@@ -56,6 +58,12 @@ export const AuthLoginPortal: React.FC<AuthLoginPortalProps> = ({
 
   const [forgotMode, setForgotMode] = useState(false);
   const [resetSent, setResetSent] = useState(false);
+
+  useEffect(() => {
+    if (externalError) {
+      setFormError(externalError);
+    }
+  }, [externalError]);
 
   // Clear legacy client-only biometric profiles until server-verified WebAuthn is implemented
   useEffect(() => {
@@ -314,7 +322,7 @@ export const AuthLoginPortal: React.FC<AuthLoginPortalProps> = ({
       </section>
 
       {/* Main White Form Surface */}
-      <main className="flex-1 lg:col-span-7 bg-white flex flex-col justify-between px-5 sm:px-8 lg:px-9 xl:px-11 pt-2 pb-6 lg:py-6">
+      <main id="main-content" className="flex-1 lg:col-span-7 bg-white flex flex-col justify-between px-5 sm:px-8 lg:px-9 xl:px-11 pt-2 pb-6 lg:py-6">
         {/* Desktop Top Utility Row (Language Switcher + Prominent X Close Button) */}
         <div className="hidden lg:flex items-center justify-between gap-4 pb-2">
           <LanguageDropdown

@@ -166,9 +166,14 @@ async function run() {
   );
   assert.ok(routeAuthMatch, 'routeAuthenticatedUser block must exist');
   assert.equal(
+    routeAuthMatch[0].includes('onEnsureAuthorizedData'),
+    true,
+    'LandingPage routeAuthenticatedUser must await authorized data before routing'
+  );
+  assert.equal(
     routeAuthMatch[0].includes("navigateTo('/master-admin')"),
-    false,
-    'LandingPage routeAuthenticatedUser must NOT auto-redirect to /master-admin'
+    true,
+    'LandingPage routeAuthenticatedUser should redirect verified Master Admin to /master-admin'
   );
 
   const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf-8');

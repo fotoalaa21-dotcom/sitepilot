@@ -656,13 +656,13 @@ async function runTests() {
     assert.equal(afterRevoke.ok, false);
     if (!afterRevoke.ok) assert.equal(afterRevoke.reason, 'revoked');
 
-    const draftRules = fs.readFileSync(path.resolve(process.cwd(), 'DRAFT_firestore.rules'), 'utf8');
-    assert.ok(draftRules.includes('allow list: if false;'));
-    assert.ok(draftRules.includes("!('customerPhone' in data)"));
-    assert.ok(draftRules.includes("!('ownerEmail' in data)"));
-    assert.ok(draftRules.includes("!('ownerUid' in data)"));
+    const prodRules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
+    assert.ok(prodRules.includes('allow list: if isSignedIn() && isAdmin();'));
+    assert.ok(prodRules.includes("!('customerPhone' in data)"));
+    assert.ok(prodRules.includes("!('ownerEmail' in data)"));
+    assert.ok(prodRules.includes("!('ownerUid' in data)"));
 
-    return `invalidTokenRejected=true, zeroPIIVerified=true, revokedBlocked=true, listDeniedInRules=true`;
+    return `invalidTokenRejected=true, zeroPIIVerified=true, revokedBlocked=true, listRestrictedToAdmin=true`;
   });
 
   const passed = results.filter((r) => r.status === 'PASS').length;

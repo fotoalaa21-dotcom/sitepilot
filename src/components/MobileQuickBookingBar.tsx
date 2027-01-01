@@ -11,6 +11,8 @@ import {
 } from '../types';
 import { formatTimeByLang } from '../store/platformStore';
 import { BookingReceiptInvoice } from './BookingReceiptInvoice';
+import { BookingCaptchaWidget } from './BookingCaptchaWidget';
+import type { BookingCaptchaConfig } from '../utils/bookingEngine';
 import {
   ArrowLeft,
   ArrowRight,
@@ -21,6 +23,7 @@ import {
   Clock,
   Home,
   LayoutGrid,
+  Loader2,
   MessageCircle,
   PauseCircle,
   Phone,
@@ -109,6 +112,12 @@ interface MobileQuickBookingBarProps {
   fmtPrice: (amountTRY: number, explicitUSD?: number) => string;
   generalWhatsappHref?: string;
   onJumpToSection?: (sectionId: string) => void;
+  captchaConfig?: BookingCaptchaConfig;
+  captchaToken?: string;
+  captchaResetKey?: number;
+  onCaptchaChange?: (token: string) => void;
+  submittingBooking?: boolean;
+  isSyntheticPreset?: boolean;
 }
 
 function t3(lang: AppLanguage, ar: string, trText: string, enText: string): string {
@@ -160,6 +169,12 @@ export const MobileQuickBookingBar: React.FC<MobileQuickBookingBarProps> = ({
   fmtPrice,
   generalWhatsappHref,
   onJumpToSection,
+  captchaConfig,
+  captchaToken = '',
+  captchaResetKey = 0,
+  onCaptchaChange,
+  submittingBooking = false,
+  isSyntheticPreset = false,
 }) => {
   const [bookingOpen, setBookingOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<'home' | 'services' | 'booking'>('home');
@@ -920,19 +935,46 @@ export const MobileQuickBookingBar: React.FC<MobileQuickBookingBarProps> = ({
                     )}
                   </div>
 
+                  {bookingChannel === 'platform' &&
+                    !isPreview &&
+                    !isSyntheticPreset &&
+                    captchaConfig?.enabled && (
+                      <div className="pt-1">
+                        <BookingCaptchaWidget
+                          config={captchaConfig}
+                          lang={lang}
+                          isDark={theme.isDark}
+                          resetKey={captchaResetKey}
+                          onTokenChange={(tok) => onCaptchaChange?.(tok)}
+                        />
+                      </div>
+                    )}
+
                   <button
                     type="submit"
-                    disabled={!selectedTime}
+                    disabled={
+                      !selectedTime ||
+                      submittingBooking ||
+                      (bookingChannel === 'platform' &&
+                        !isPreview &&
+                        !isSyntheticPreset &&
+                        Boolean(captchaConfig?.enabled) &&
+                        (!captchaConfig?.siteKey || !captchaToken))
+                    }
                     className={`w-full min-h-[50px] px-4 rounded-xl text-sm font-extrabold inline-flex items-center justify-center gap-2 shadow-lg active:scale-[0.98] transition-transform disabled:opacity-45 ${theme.ctaText}`}
                     style={{ backgroundColor: tenant.accentColor }}
                   >
-                    {bookingChannel === 'whatsapp' ? (
+                    {submittingBooking ? (
+                      <Loader2 className="w-4 h-4 shrink-0 animate-spin" />
+                    ) : bookingChannel === 'whatsapp' ? (
                       <MessageCircle className="w-4 h-4 shrink-0" />
                     ) : (
                       <Calendar className="w-4 h-4 shrink-0" />
                     )}
                     <span>
-                      {bookingChannel === 'whatsapp'
+                      {submittingBooking
+                        ? tr('جارٍ تأكيد الحجز...', 'Randevu onaylanıyor...', 'Confirming booking...')
+                        : bookingChannel === 'whatsapp'
                         ? tr(
                             'إرسال الحجز إلى واتساب',
                             'Randevuyu WhatsApp’a Gönder',

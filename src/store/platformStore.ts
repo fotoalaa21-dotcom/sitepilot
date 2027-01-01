@@ -2529,8 +2529,7 @@ function createInitialState(): PlatformState {
   const settings: PlatformSettings = {
     platformName: 'SitePilot',
     parentBrandName: '',
-    mainStoreUrl:
-      typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '',
+    mainStoreUrl: 'https://alaareklam.com',
     supportWhatsapp: '905348881234',
     trialEnabled: false,
     defaultTrialDays: 7,
@@ -3224,9 +3223,31 @@ function migrateState(parsed: PlatformState): PlatformState {
   };
 
   if (changed) {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(nextState));
+    } catch {
+      // Ignore quota / private browsing storage restrictions
+    }
   }
   return nextState;
+}
+
+export function createCleanGuestState(): PlatformState {
+  const initial = createInitialState();
+  return {
+    ...initial,
+    tenants: initial.tenants.map((t) => ({
+      ...t,
+      ownerUid: '',
+      ownerEmail: '',
+      internalNotes: undefined,
+    })),
+    bookings: [],
+    invoices: [],
+    renewalRequests: [],
+    supportTickets: [],
+    auditLogs: [],
+  };
 }
 
 export function loadPlatformState(options?: { persistIfEmpty?: boolean }): PlatformState {
@@ -3236,7 +3257,11 @@ export function loadPlatformState(options?: { persistIfEmpty?: boolean }): Platf
     if (!raw) {
       const initial = createInitialState();
       if (persistIfEmpty) {
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(initial));
+        try {
+          localStorage.setItem(STORAGE_KEY, JSON.stringify(initial));
+        } catch {
+          // Ignore quota / private browsing storage restrictions
+        }
       }
       return initial;
     }
@@ -3247,7 +3272,11 @@ export function loadPlatformState(options?: { persistIfEmpty?: boolean }): Platf
 }
 
 export function savePlatformState(state: PlatformState) {
-  localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+  } catch {
+    // Ignore quota / private browsing storage restrictions
+  }
 }
 
 export function loadAuthSession(): AuthSession | null {
@@ -3278,10 +3307,14 @@ export function loadAuthSession(): AuthSession | null {
 }
 
 export function saveAuthSession(session: AuthSession | null) {
-  if (!session) {
-    localStorage.removeItem(AUTH_KEY);
-  } else {
-    localStorage.setItem(AUTH_KEY, JSON.stringify(session));
+  try {
+    if (!session) {
+      localStorage.removeItem(AUTH_KEY);
+    } else {
+      localStorage.setItem(AUTH_KEY, JSON.stringify(session));
+    }
+  } catch {
+    // Ignore quota / private browsing storage restrictions
   }
 }
 

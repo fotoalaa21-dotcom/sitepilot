@@ -1067,6 +1067,40 @@ export function createFirestorePushStorage(
   };
 }
 
+const PUSH_ADMIN_CACHE_TTL_MS = 60_000;
+const pushAdminUidCache = new Map<string, { isAdmin: boolean; expiresAt: number }>();
+
+function hasPushAdminClaim(claims: Record<string, unknown> | null | undefined): boolean {
+  if (!claims) return false;
+  return (
+    claims.isMaster === true ||
+    claims.admin === true ||
+    (typeof claims.role === 'string' && claims.role.trim().toLowerCase() === 'super_admin')
+  );
+}
+
+async function isPushAdminUidInFirestore(
+  uid: string,
+  firebaseConfig: FirebaseServerConfig
+): Promise<boolean> {
+  if (!uid || !/^[a-zA-Z0-9_-]{1,128}$/.test(uid)) return false;
+  const now = Date.now();
+  const cached = pushAdminUidCache.get(uid);
+  if (cached && cached.expiresAt > now) {
+    return cached.isAdmin;
+  }
+  try {
+    const db = getAdminBookingFirestore(firebaseConfig);
+    const snap = await db.collection('admins').doc(uid).get();
+    const isAdmin = snap.exists;
+    if (pushAdminUidCache.size > 200) pushAdminUidCache.clear();
+    pushAdminUidCache.set(uid, { isAdmin, expiresAt: now + PUSH_ADMIN_CACHE_TTL_MS });
+    return isAdmin;
+  } catch {
+    return false;
+  }
+}
+
 async function verifyFirebaseUserDefault(
   rawToken: string,
   firebaseConfig: FirebaseServerConfig
@@ -1079,7 +1113,10 @@ async function verifyFirebaseUserDefault(
     const decoded = await getAuth().verifyIdToken(idToken);
     const email = (decoded.email || '').trim();
     const emailVerified = decoded.email_verified === true;
-    const isAdmin = emailVerified && email.toLowerCase() === SUPER_ADMIN_EMAIL;
+    const isAdmin =
+      (emailVerified && email.toLowerCase() === SUPER_ADMIN_EMAIL) ||
+      hasPushAdminClaim(decoded as unknown as Record<string, unknown>) ||
+      (emailVerified && (await isPushAdminUidInFirestore(decoded.uid, firebaseConfig)));
     return {
       uid: decoded.uid,
       email,
@@ -1104,13 +1141,29 @@ async function verifyFirebaseUserDefault(
     );
     if (!resp.ok) return null;
     const data = (await resp.json()) as {
-      users?: Array<{ localId?: string; email?: string; emailVerified?: boolean }>;
+      users?: Array<{
+        localId?: string;
+        email?: string;
+        emailVerified?: boolean;
+        customAttributes?: string;
+      }>;
     };
     const user = data.users?.[0];
     if (!user || !user.localId) return null;
     const email = user.email || '';
     const emailVerified = user.emailVerified === true;
-    const isAdmin = emailVerified && email.toLowerCase() === SUPER_ADMIN_EMAIL;
+    let parsedClaims: Record<string, unknown> | null = null;
+    if (typeof user.customAttributes === 'string' && user.customAttributes.trim()) {
+      try {
+        parsedClaims = JSON.parse(user.customAttributes) as Record<string, unknown>;
+      } catch {
+        parsedClaims = null;
+      }
+    }
+    const isAdmin =
+      (emailVerified && email.toLowerCase() === SUPER_ADMIN_EMAIL) ||
+      hasPushAdminClaim(parsedClaims) ||
+      (emailVerified && (await isPushAdminUidInFirestore(user.localId, firebaseConfig)));
     return {
       uid: user.localId,
       email,
@@ -1122,14 +1175,10 @@ async function verifyFirebaseUserDefault(
   }
 }
 
-function extractBearerToken(req: Request, allowQueryToken = false): string {
+function extractBearerToken(req: Request): string {
   const authHeader = String(req.headers.authorization || '');
   if (authHeader.startsWith('Bearer ')) {
     return authHeader.slice(7).trim();
-  }
-  if (allowQueryToken) {
-    const qToken = typeof req.query.token === 'string' ? req.query.token.trim() : '';
-    return qToken;
   }
   return '';
 }
@@ -1200,7 +1249,7 @@ export function registerPushAndNotificationRoutes(
   let vapidConfigured = false;
   const vapidCheck = resolveVapidConfig();
   if (vapidCheck.keys) {
-    const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:notifications@sitepilot.app';
+    const subject = process.env.VAPID_SUBJECT?.trim() || 'mailto:notifications@alaareklam.com';
     try {
       webpush.setVapidDetails(subject, vapidCheck.keys.publicKey, vapidCheck.keys.privateKey);
       vapidConfigured = true;
@@ -1490,14 +1539,14 @@ export function registerPushAndNotificationRoutes(
   const requireAuthorizedScope = async (
     req: Request,
     res: Response,
-    params: { roleRaw?: unknown; tenantIdRaw?: unknown; allowQueryToken?: boolean }
+    params: { roleRaw?: unknown; tenantIdRaw?: unknown }
   ): Promise<{
     user: AuthenticatedPushUser;
     role: 'owner' | 'admin';
     tenantId: string;
     tenantName?: string;
   } | null> => {
-    const token = extractBearerToken(req, Boolean(params.allowQueryToken));
+    const token = extractBearerToken(req);
     const user = await verifyUser(token);
     if (!user) {
       res.status(401).json({ ok: false, error: 'يرجى تسجيل الدخول أولاً.' });
@@ -2035,15 +2084,95 @@ export function registerPushAndNotificationRoutes(
     });
   });
 
-  // Authenticated SSE stream for instant in-platform booking alerts & cross-device read sync (0 polling!)
-  app.get('/api/notifications/stream', async (req: Request, res: Response) => {
-    const roleRaw = req.query.role === 'admin' ? 'admin' : 'owner';
+  interface SseStreamTicket {
+    user: AuthenticatedPushUser;
+    role: 'owner' | 'admin';
+    tenantId: string;
+    tenantName?: string;
+    expiresAt: number;
+  }
+  const sseTickets = new Map<string, SseStreamTicket>();
+  const SSE_TICKET_TTL_MS = 60_000;
+
+  // Issue a short-lived, single-use SSE connection ticket (never expose Firebase ID tokens in query URLs)
+  app.post('/api/notifications/stream-ticket', pushLimiter, async (req: Request, res: Response) => {
+    const { tenantId, role } = (req.body || {}) as {
+      tenantId?: unknown;
+      role?: unknown;
+    };
+    const roleRaw = role === 'admin' ? 'admin' : 'owner';
     const scope = await requireAuthorizedScope(req, res, {
       roleRaw,
-      tenantIdRaw: roleRaw === 'admin' ? ADMIN_PUSH_TENANT_ID : req.query.tenantId,
-      allowQueryToken: true,
+      tenantIdRaw: roleRaw === 'admin' ? ADMIN_PUSH_TENANT_ID : tenantId,
     });
     if (!scope) return;
+
+    const nowMs = nowMsFn();
+    if (sseTickets.size > 1000) {
+      for (const [k, v] of sseTickets.entries()) {
+        if (v.expiresAt <= nowMs) sseTickets.delete(k);
+      }
+      if (sseTickets.size > 1000) sseTickets.clear();
+    }
+
+    const ticket = crypto.randomBytes(24).toString('hex');
+    sseTickets.set(ticket, {
+      user: scope.user,
+      role: scope.role,
+      tenantId: scope.tenantId,
+      tenantName: scope.tenantName,
+      expiresAt: nowMs + SSE_TICKET_TTL_MS,
+    });
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({
+      ok: true,
+      ticket,
+      expiresInMs: SSE_TICKET_TTL_MS,
+    });
+  });
+
+  // Authenticated SSE stream for instant in-platform booking alerts & cross-device read sync (0 polling!)
+  app.get('/api/notifications/stream', async (req: Request, res: Response) => {
+    const roleRaw: 'owner' | 'admin' = req.query.role === 'admin' ? 'admin' : 'owner';
+    const requestedTenantId =
+      roleRaw === 'admin' ? ADMIN_PUSH_TENANT_ID : sanitizeFsId(req.query.tenantId, 128);
+    const ticketParam = typeof req.query.ticket === 'string' ? req.query.ticket.trim() : '';
+
+    let scope: {
+      user: AuthenticatedPushUser;
+      role: 'owner' | 'admin';
+      tenantId: string;
+      tenantName?: string;
+    } | null = null;
+
+    if (ticketParam) {
+      const entry = sseTickets.get(ticketParam);
+      sseTickets.delete(ticketParam);
+      if (!entry || entry.expiresAt <= nowMsFn()) {
+        res.status(401).json({ ok: false, error: 'تذكرة البث منتهية الصلاحية أو غير صالحة.' });
+        return;
+      }
+      if (entry.role !== roleRaw || entry.tenantId !== requestedTenantId) {
+        res.status(403).json({ ok: false, error: 'غير مصرح باستخدام تذكرة البث لهذا النطاق.' });
+        return;
+      }
+      scope = {
+        user: entry.user,
+        role: entry.role,
+        tenantId: entry.tenantId,
+        tenantName: entry.tenantName,
+      };
+    } else if (String(req.headers.authorization || '').startsWith('Bearer ')) {
+      scope = await requireAuthorizedScope(req, res, {
+        roleRaw,
+        tenantIdRaw: roleRaw === 'admin' ? ADMIN_PUSH_TENANT_ID : req.query.tenantId,
+      });
+      if (!scope) return;
+    } else {
+      res.status(401).json({ ok: false, error: 'يرجى طلب تذكرة بث صالحة أولاً.' });
+      return;
+    }
 
     res.setHeader('Content-Type', 'text/event-stream');
     res.setHeader('Cache-Control', 'no-cache, no-transform');

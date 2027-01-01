@@ -667,10 +667,10 @@ async function runSuite() {
         assert.equal(forbidden in receiptDoc, false, `bookingReceipt must NEVER contain ${forbidden}`);
       }
 
-      const draftRules = fs.readFileSync(path.resolve(process.cwd(), 'DRAFT_firestore.rules'), 'utf8');
       const prodRules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
-      assert.ok(draftRules.includes('Zero Public Writes v3'));
-      assert.equal(prodRules.includes('slotLocks'), false, 'Production firestore.rules must remain untouched');
+      assert.ok(prodRules.includes('Zero Public Writes v3'));
+      assert.ok(prodRules.includes('match /slotLocks/{lockId}'));
+      assert.ok(prodRules.includes('match /bookingReceipts/{receiptToken}'));
     });
 
     // TEST 10: Main Site & Database Isolation Guard

@@ -11,6 +11,20 @@ let swRegistered = false;
 export function registerPwaServiceWorker(): void {
   if (swRegistered || typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
   swRegistered = true;
+  if (import.meta.env.DEV) {
+    navigator.serviceWorker
+      .getRegistrations()
+      .then((regs) => {
+        regs.forEach((reg) => {
+          const scriptUrl = reg.active?.scriptURL || reg.installing?.scriptURL || reg.waiting?.scriptURL || '';
+          if (scriptUrl.includes('dev-sw')) {
+            reg.unregister().catch(() => {});
+          }
+        });
+      })
+      .catch(() => {});
+    return;
+  }
   try {
     registerSW({
       immediate: true,

@@ -203,13 +203,21 @@ export const TenantLivePreview: React.FC<TenantLivePreviewProps> = ({ tenant }) 
     return () => window.clearTimeout(timer);
   }, [hasCustomHtml, assetsReady, forceIframeMount]);
 
+  const [debouncedCustomHtml, setDebouncedCustomHtml] = useState(tenant.customHtml || '');
+  useEffect(() => {
+    const nextHtml = tenant.customHtml || '';
+    if (nextHtml === debouncedCustomHtml) return;
+    const timer = window.setTimeout(() => setDebouncedCustomHtml(nextHtml), 350);
+    return () => window.clearTimeout(timer);
+  }, [tenant.customHtml, debouncedCustomHtml]);
+
   const canMountWebsiteIframe = hasCustomHtml && (assetsReady || forceIframeMount);
 
   const normalizedWebsiteSrcDoc = useMemo(() => {
-    if (!canMountWebsiteIframe || !tenant.customHtml) return '';
+    if (!canMountWebsiteIframe || !debouncedCustomHtml) return '';
     void stockVersion;
-    return normalizeCustomHtmlDocument(tenant.customHtml, tenant.fontFamily);
-  }, [canMountWebsiteIframe, tenant.customHtml, tenant.fontFamily, stockVersion]);
+    return normalizeCustomHtmlDocument(debouncedCustomHtml, tenant.fontFamily);
+  }, [canMountWebsiteIframe, debouncedCustomHtml, tenant.fontFamily, stockVersion]);
 
   useEffect(() => {
     const el = device === 'mobile' ? mobileStageRef.current : desktopStageRef.current;

@@ -744,8 +744,19 @@ async function main() {
     assert.equal(vapidOff.json.publicKey, null);
     assert.ok(!JSON.stringify(vapidOff.json).includes('privateKey'));
 
+    const rawTokenReject = await unconfContainer.apiFetch(
+      '/api/notifications/stream?role=owner&tenantId=tenant_alpha&token=token-owner-a'
+    );
+    assert.equal(rawTokenReject.status, 401, 'Raw ?token= query auth MUST be rejected with 401');
+
+    const tOffRes = await unconfContainer.apiFetch('/api/notifications/stream-ticket', {
+      method: 'POST',
+      token: 'token-owner-a',
+      body: JSON.stringify({ role: 'owner', tenantId: 'tenant_alpha' }),
+    });
+    assert.equal(tOffRes.status, 200);
     const sseOff = await openSseStream(
-      `${unconfContainer.baseUrl}/api/notifications/stream?role=owner&tenantId=tenant_alpha&token=token-owner-a`
+      `${unconfContainer.baseUrl}/api/notifications/stream?role=owner&tenantId=tenant_alpha&ticket=${encodeURIComponent(String(tOffRes.json.ticket))}`
     );
     const bkOff = await unconfContainer.apiFetch('/api/bookings', {
       method: 'POST',
@@ -884,8 +895,14 @@ async function main() {
     // -----------------------------------------------------------------------
     const secretPhone = '+905559998877';
     const secretNotes = 'ملاحظة طبية سرية للعميل ممنوع تسريبها';
+    const tA1Res = await container1.apiFetch('/api/notifications/stream-ticket', {
+      method: 'POST',
+      token: 'token-owner-a',
+      body: JSON.stringify({ role: 'owner', tenantId: 'tenant_alpha' }),
+    });
+    assert.equal(tA1Res.status, 200);
     const sseOwnerA1 = await openSseStream(
-      `${container1.baseUrl}/api/notifications/stream?role=owner&tenantId=tenant_alpha&token=token-owner-a`
+      `${container1.baseUrl}/api/notifications/stream?role=owner&tenantId=tenant_alpha&ticket=${encodeURIComponent(String(tA1Res.json.ticket))}`
     );
 
     sentPushes.length = 0;
@@ -1171,8 +1188,14 @@ async function main() {
       // [10/12] Mark all as read (server timestamp in tenantPrivate) +
       // [11/12] Sync read state across two devices (SSE read_sync + Container 2 query)
       // ---------------------------------------------------------------------
+      const tD2Res = await container1.apiFetch('/api/notifications/stream-ticket', {
+        method: 'POST',
+        token: 'token-owner-a',
+        body: JSON.stringify({ role: 'owner', tenantId: 'tenant_alpha' }),
+      });
+      assert.equal(tD2Res.status, 200);
       const device2Sse = await openSseStream(
-        `${container1.baseUrl}/api/notifications/stream?role=owner&tenantId=tenant_alpha&token=token-owner-a`
+        `${container1.baseUrl}/api/notifications/stream?role=owner&tenantId=tenant_alpha&ticket=${encodeURIComponent(String(tD2Res.json.ticket))}`
       );
 
       sharedDb.nowMs += 5000;
@@ -1406,9 +1429,14 @@ async function main() {
     assert.equal(alphaPriv.updatedAt, '2026-08-01T00:00:00.000Z');
     assert.equal(typeof alphaPriv.notificationsLastReadAt, 'string');
 
-    // 6. Verify mark-read rejects missing tenantPrivate/tenant_beta with 404, 0 writes, NO partial doc, and NO SSE read_sync
+    const tBetaRes = await container1.apiFetch('/api/notifications/stream-ticket', {
+      method: 'POST',
+      token: 'token-owner-b',
+      body: JSON.stringify({ role: 'owner', tenantId: 'tenant_beta' }),
+    });
+    assert.equal(tBetaRes.status, 200);
     const betaSse = await openSseStream(
-      `${container1.baseUrl}/api/notifications/stream?role=owner&tenantId=tenant_beta&token=token-owner-b`
+      `${container1.baseUrl}/api/notifications/stream?role=owner&tenantId=tenant_beta&ticket=${encodeURIComponent(String(tBetaRes.json.ticket))}`
     );
     const writesBeforeMissingPriv = sharedDb.totalWrites;
     const missingPrivRes = await container1.apiFetch('/api/notifications/mark-read', {
@@ -1427,16 +1455,16 @@ async function main() {
     console.log('✅ [FIX 1/2] adminPushDevices unified to "admin", legacy "__admin__" migrated/supported, non-admin blocked (0 reads).');
     console.log('✅ [FIX 2/2] tenantPrivate mark-read preserves ownerUid/ownerEmail, rejects missing doc (404, 0 writes, no partial doc, no SSE sync).');
 
-    // Static checks on SW & DRAFT_firestore.rules
+    // Static checks on SW & hardened firestore.rules
     const swText = fs.readFileSync(path.resolve('src/sw.ts'), 'utf8');
     assert.ok(swText.includes('renotify: false'), 'Service Worker must use renotify: false');
-    const draftRules = fs.readFileSync(path.resolve('DRAFT_firestore.rules'), 'utf8');
-    assert.ok(!draftRules.includes('match /systemPrivate'), 'systemPrivate fallback must be removed from draft rules');
-    assert.ok(draftRules.includes('notificationsLastReadAt'), 'Draft rules must allow server notificationsLastReadAt');
-    assert.ok(draftRules.includes('pushDispatch'), 'Draft rules must allow server pushDispatch on bookings');
+    const prodRules = fs.readFileSync(path.resolve('firestore.rules'), 'utf8');
+    assert.ok(!prodRules.includes('match /systemPrivate'), 'systemPrivate fallback must not exist in firestore.rules');
+    assert.ok(prodRules.includes('notificationsLastReadAt'), 'firestore.rules must allow server notificationsLastReadAt');
+    assert.ok(prodRules.includes('pushDispatch'), 'firestore.rules must allow server pushDispatch on bookings');
     assert.ok(
-      draftRules.includes("isValidPushDevice(incoming(), 'admin', deviceId, 'admin')"),
-      'DRAFT_firestore.rules must match unified tenantId="admin"'
+      prodRules.includes("isValidPushDevice(incoming(), 'admin', deviceId, 'admin')"),
+      'firestore.rules must match unified tenantId="admin"'
     );
 
     console.log('\n🎉 ALL 12 PHASE 3 HARDENED NOTIFICATION SCENARIOS + 2 FIX SUITES PASSED (0 LIVE FIRESTORE WRITES)!');

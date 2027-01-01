@@ -46,6 +46,7 @@ import {
   resolveCustomerDisplayCurrency,
   resolveInitialLanguage,
   saveLanguagePreference,
+  syncDocumentLocale,
 } from '../utils/formatters';
 import { ArabicDatePicker } from '../components/ArabicDatePicker';
 import { hexToRgba, isDarkHexColor } from '../utils/colorUtils';
@@ -111,6 +112,7 @@ interface CustomerBookingPageProps {
   previewTenant?: Tenant;
   isPreview?: boolean;
   thumbnailOnly?: boolean;
+  loadingSite?: boolean;
 }
 
 interface SubmittedReceipt {
@@ -728,6 +730,7 @@ export const CustomerBookingPage: React.FC<CustomerBookingPageProps> = ({
   previewTenant,
   isPreview = false,
   thumbnailOnly = false,
+  loadingSite = false,
 }) => {
   const currentHost =
     typeof window !== 'undefined'
@@ -997,6 +1000,11 @@ export const CustomerBookingPage: React.FC<CustomerBookingPageProps> = ({
   }, [canShowMultiLang, lang]);
 
   useEffect(() => {
+    if (isPreview || thumbnailOnly) return;
+    syncDocumentLocale(effectiveLang);
+  }, [effectiveLang, isPreview, thumbnailOnly]);
+
+  useEffect(() => {
     if (isPreview || isSyntheticPresetTenant) return;
     const isAuditRun =
       typeof window !== 'undefined' &&
@@ -1230,17 +1238,48 @@ export const CustomerBookingPage: React.FC<CustomerBookingPageProps> = ({
     };
   }, [tenant?.id, selectedDate, selectedStaffId, isPreview, isSyntheticPresetTenant]);
 
-  // 1. Not found screen (100% clean, zero platform branding)
+  // 1A. Cold-load skeleton while fetching single public site from server cache/Firestore
+  if (!tenant && loadingSite) {
+    return (
+      <main
+        id="main-content"
+        className="min-h-[100dvh] bg-slate-950 text-slate-100 flex flex-col items-center justify-center p-6"
+        aria-busy="true"
+        aria-label="جاري تحميل الموقع"
+      >
+        <div className="max-w-lg w-full space-y-5 animate-pulse">
+          <div className="h-44 w-full rounded-2xl bg-slate-800/80" />
+          <div className="flex items-center gap-4">
+            <div className="w-16 h-16 rounded-2xl bg-slate-800/80 shrink-0" />
+            <div className="flex-1 space-y-2.5">
+              <div className="h-5 w-2/3 rounded-lg bg-slate-800/80" />
+              <div className="h-3.5 w-1/2 rounded-lg bg-slate-800/60" />
+            </div>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div className="h-12 rounded-xl bg-slate-800/70" />
+            <div className="h-12 rounded-xl bg-slate-800/70" />
+          </div>
+          <div className="h-28 w-full rounded-2xl bg-slate-800/50" />
+        </div>
+      </main>
+    );
+  }
+
+  // 1B. Not found screen (100% clean, zero platform branding)
   if (!tenant) {
     return (
-      <div className="min-h-screen bg-slate-950 flex items-center justify-center p-6 text-slate-100">
+      <main
+        id="main-content"
+        className="min-h-screen bg-slate-950 flex items-center justify-center p-6 text-slate-100"
+      >
         <div className="max-w-md w-full bg-slate-900 border border-slate-800 rounded-xl p-8 text-center space-y-3 shadow-2xl">
           <h1 className="text-xl font-extrabold text-white">الموقع غير موجود</h1>
           <p className="text-sm text-slate-400 leading-relaxed">
             تأكد من صحة الرابط الذي تم إرساله لك أو تواصل مباشرة مع الجهة المعنية.
           </p>
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -2024,6 +2063,12 @@ export const CustomerBookingPage: React.FC<CustomerBookingPageProps> = ({
       }}
       fmtPrice={fmtPrice}
       generalWhatsappHref={generalWhatsappHref}
+      captchaConfig={captchaConfig}
+      captchaToken={captchaToken}
+      captchaResetKey={captchaResetKey}
+      onCaptchaChange={setCaptchaToken}
+      submittingBooking={submittingBooking}
+      isSyntheticPreset={isSyntheticPresetTenant}
     />
   ) : null;
 
@@ -2033,7 +2078,8 @@ export const CustomerBookingPage: React.FC<CustomerBookingPageProps> = ({
       ? normalizeCustomHtmlDocument(tenant.customHtml, tenant.fontFamily)
       : '';
     return (
-      <div
+      <main
+        id="main-content"
         className={`relative w-full min-h-[100dvh] overflow-x-clip bg-slate-950 flex flex-col ${
           hasBooking ? 'pb-[60px] md:pb-0' : ''
         }`}
@@ -2067,7 +2113,7 @@ export const CustomerBookingPage: React.FC<CustomerBookingPageProps> = ({
             </div>
           )}
         {mobileQuickBookingNode}
-      </div>
+      </main>
     );
   }
 

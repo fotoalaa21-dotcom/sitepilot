@@ -155,16 +155,28 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+const verifiedAdminUidCache = new Set<string>();
+
+export function markVerifiedAdminUid(uid: string): void {
+  if (uid) verifiedAdminUidCache.add(uid);
+}
+
+export function clearVerifiedAdminUidCache(): void {
+  verifiedAdminUidCache.clear();
+}
+
 export function isSuperAdminUser(user: User | null | undefined): boolean {
+  if (!user) return false;
+  if (user.uid && verifiedAdminUidCache.has(user.uid)) return true;
   return Boolean(
-    user &&
-      user.emailVerified &&
+    user.emailVerified &&
       user.email &&
       user.email.toLowerCase() === SUPER_ADMIN_EMAIL.toLowerCase()
   );
 }
 
 const GOOGLE_REDIRECT_PENDING_KEY = 'sp_google_redirect_pending_v1';
+let pendingRedirectPromise: Promise<{ user: User | null; error?: unknown }> | null = null;
 
 function isTopLevelWindow(): boolean {
   if (typeof window === 'undefined') return false;
@@ -182,19 +194,30 @@ function isPopupBlockedError(err: unknown): boolean {
   return code === 'auth/popup-blocked' || msg.includes('popup-blocked');
 }
 
-// Finalize a pending Google redirect sign-in only when one was actually started
-function finalizePendingGoogleRedirect(): void {
-  if (typeof window === 'undefined') return;
-  try {
-    if (sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY) !== '1') return;
-    sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
-    void getRedirectResult(auth).catch(() => null);
-  } catch {
-    // Ignore storage errors in restricted browsers
+export function consumePendingGoogleRedirect(): Promise<{ user: User | null; error?: unknown }> {
+  if (typeof window === 'undefined') {
+    return Promise.resolve({ user: null });
   }
+  if (pendingRedirectPromise) {
+    return pendingRedirectPromise;
+  }
+  let hadPending = false;
+  try {
+    hadPending = sessionStorage.getItem(GOOGLE_REDIRECT_PENDING_KEY) === '1';
+    if (hadPending) {
+      sessionStorage.removeItem(GOOGLE_REDIRECT_PENDING_KEY);
+    }
+  } catch {
+    return Promise.resolve({ user: null });
+  }
+  if (!hadPending) {
+    return Promise.resolve({ user: null });
+  }
+  pendingRedirectPromise = getRedirectResult(auth)
+    .then((result) => ({ user: result?.user ?? null }))
+    .catch((error) => ({ user: null, error }));
+  return pendingRedirectPromise;
 }
-
-finalizePendingGoogleRedirect();
 
 export async function signInWithGoogleUnified(loginHint?: string): Promise<User> {
   // Do NOT await persistence here: awaiting breaks the browser user-gesture context
@@ -229,6 +252,14 @@ export async function signInWithGoogleUnified(loginHint?: string): Promise<User>
 
 export async function resetPasswordUnified(email: string): Promise<void> {
   await sendPasswordResetEmail(auth, email.trim());
+}
+
+export async function resendVerificationEmailUnified(targetUser?: User | null): Promise<void> {
+  const user = targetUser || auth.currentUser;
+  if (!user) {
+    throw new Error('auth/no-current-user');
+  }
+  await sendEmailVerification(user);
 }
 
 export async function signInWithEmailUnified(email: string, password: string): Promise<User> {
@@ -292,6 +323,7 @@ export function translateFirebaseAuthError(error: unknown): string {
 }
 
 export async function signOutUnified(): Promise<void> {
+  clearVerifiedAdminUidCache();
   await signOut(auth);
 }
 

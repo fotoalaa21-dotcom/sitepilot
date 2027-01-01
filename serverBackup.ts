@@ -10,6 +10,7 @@ export interface VerifiedFirebaseUser {
   email: string;
   uid: string;
   emailVerified: boolean;
+  isAdmin?: boolean;
 }
 
 export interface RegisterAdminBackupRoutesOptions {
@@ -603,7 +604,10 @@ export function registerAdminBackupRoutes(
       return;
     }
 
-    if (!user.emailVerified || user.email.trim().toLowerCase() !== normalizedSuperAdmin) {
+    const isAllowedAdmin =
+      user.isAdmin === true ||
+      (user.emailVerified && user.email.trim().toLowerCase() === normalizedSuperAdmin);
+    if (!isAllowedAdmin) {
       res.status(403).json({ error: 'مرفوض — هذه العملية مخصصة لحساب المدير العام المعتمد فقط.' });
       return;
     }

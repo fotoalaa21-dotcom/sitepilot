@@ -11,7 +11,10 @@
 | المتغير | الوصف |
 | :--- | :--- |
 | `PORT` | منفذ تشغيل خادم Express (الافتراضي `3000`). |
-| `APP_URL` | الرابط العام للتطبيق (يُضبط تلقائياً في AI Studio / Cloud Run). |
+| `APP_URL` | الرابط العام للتطبيق (`https://sitepilot.alaareklam.com` في الإنتاج). |
+| `MAIN_SITE_URL` | رابط الموقع الأم (`https://alaareklam.com`) لتفعيل المزامنة وSSO والدفع. |
+| `ALAA_SYNC_API_KEY` | مفتاح المزامنة المشترك مع الموقع الأم (Secrets فقط). |
+| `ALAA_SUBSITE_RESTAURANT_ID` | **إلزامي لتجديد الاشتراكات** (`/api/sync/renew-subscription`): معرّف الموقع الفرعي المعتمد لدى `alaareklam.com` (بدونه يعيد المسار الخطأ `503 RESTAURANT_ID_NOT_CONFIGURED`). |
 | `GEMINI_API_KEY` | مفتاح Gemini API لتوليد المواقع وترجمة النصوص بالذكاء الاصطناعي (يُحقن من Secrets). |
 
 ---

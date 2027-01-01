@@ -9,7 +9,7 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // Global Hardened Primitives
+    // Global Hardened Primitives (Zero Public Writes v3)
     // -------------------------------------------------------------------------
     function isSignedIn() {
       return request.auth != null;
@@ -33,6 +33,10 @@ service cloud.firestore {
 
     function isValidSlug(slug) {
       return slug is string && slug.size() >= 2 && slug.size() <= 80 && slug.matches('^[a-z0-9\\-]+$');
+    }
+
+    function isValidReceiptToken(token) {
+      return token is string && token.size() >= 20 && token.size() <= 96 && token.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
     function isOptionalString(data, key, maxLen) {
@@ -62,7 +66,7 @@ service cloud.firestore {
     function isTenantOwner(tenantId) {
       return isVerifiedUser() &&
         exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
-        get(/databases/$(database)/documents/tenants/$(tenantId)).data.ownerUid == request.auth.uid;
+        get(/databases/$(database)/documents/tenants/$(tenantId)).data.get('ownerUid', '') == request.auth.uid;
     }
 
     // -------------------------------------------------------------------------
@@ -216,10 +220,11 @@ service cloud.firestore {
 
     function isValidTenantPrivate(data, tenantId) {
       return data.keys().hasAll(['tenantId', 'ownerEmail', 'updatedAt']) &&
-        data.keys().hasOnly(['tenantId', 'ownerUid', 'ownerEmail', 'updatedAt']) &&
+        data.keys().hasOnly(['tenantId', 'ownerUid', 'ownerEmail', 'notificationsLastReadAt', 'updatedAt']) &&
         isValidId(data.tenantId) && data.tenantId == tenantId &&
         isOptionalString(data, 'ownerUid', 128) &&
         data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 160 &&
+        (!('notificationsLastReadAt' in data) || data.notificationsLastReadAt is timestamp) &&
         data.updatedAt is timestamp && data.updatedAt == request.time;
     }
 
@@ -232,7 +237,8 @@ service cloud.firestore {
           'id', 'tenantId', 'referenceCode', 'serviceId', 'serviceTitle',
           'serviceDuration', 'staffMemberId', 'staffMemberName', 'visitType',
           'priceTRY', 'priceUSD', 'date', 'time', 'customerName', 'customerPhone',
-          'notes', 'status', 'source', 'createdAt'
+          'notes', 'status', 'source', 'receiptToken', 'primarySlotLockId',
+          'pushDispatch', 'createdAt'
         ]) &&
         isValidId(data.id) && data.id == bookingId &&
         isValidId(data.tenantId) && data.tenantId == tenantId &&
@@ -252,7 +258,111 @@ service cloud.firestore {
         isOptionalString(data, 'notes', 600) &&
         data.status is string && data.status in ['pending', 'confirmed', 'completed', 'cancelled'] &&
         data.source is string && data.source in ['online', 'manual'] &&
+        (!('receiptToken' in data) || isValidReceiptToken(data.receiptToken)) &&
+        isOptionalString(data, 'primarySlotLockId', 128) &&
+        isOptionalMap(data, 'pushDispatch') &&
         data.createdAt is timestamp;
+    }
+
+    function isValidSlotLock(data, tenantId, lockId) {
+      return data.keys().hasAll([
+          'tenantId', 'staffKey', 'date', 'slotCode', 'slotMinute',
+          'startMin', 'endMin', 'bookingId', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'tenantId', 'staffKey', 'date', 'slotCode', 'slotMinute',
+          'startMin', 'endMin', 'bookingId', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.tenantId) && data.tenantId == tenantId &&
+        isValidId(data.staffKey) && data.staffKey.size() <= 64 &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.slotCode is string && data.slotCode.size() == 4 && data.slotCode.matches('^[0-2][0-9][0-5][0-9]$') &&
+        lockId == (data.staffKey + '__' + data.date + '__' + data.slotCode) &&
+        data.slotMinute is int && data.slotMinute >= 0 && data.slotMinute <= 1425 && (data.slotMinute % 15) == 0 &&
+        data.startMin is int && data.startMin >= 0 && data.startMin <= 1425 &&
+        data.endMin is int && data.endMin > data.startMin && data.endMin <= 1440 && (data.endMin - data.startMin) <= 240 &&
+        data.slotMinute >= data.startMin && data.slotMinute < data.endMin &&
+        isValidId(data.bookingId) &&
+        data.status is string && data.status in ['pending', 'confirmed', 'completed'] &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidBookingReceipt(data, receiptToken) {
+      return data.keys().hasAll([
+          'token', 'bookingId', 'tenantId', 'tenantSlug', 'tenantName',
+          'referenceCode', 'customerDisplayName', 'serviceTitle', 'serviceDuration',
+          'date', 'time', 'status', 'revoked', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'token', 'bookingId', 'tenantId', 'tenantSlug', 'tenantName',
+          'tenantLogoInitials', 'tenantCoverImage', 'tenantAccentColor', 'tenantCity', 'tenantWhatsapp',
+          'referenceCode', 'customerDisplayName', 'serviceTitle', 'serviceDuration',
+          'staffMemberName', 'visitType', 'date', 'time', 'priceTRY', 'priceUSD',
+          'notes', 'status', 'revoked', 'createdAt', 'updatedAt'
+        ]) &&
+        !('customerPhone' in data) &&
+        !('ownerEmail' in data) &&
+        !('ownerUid' in data) &&
+        !('ownerPassword' in data) &&
+        isValidReceiptToken(data.token) && data.token == receiptToken &&
+        isValidId(data.bookingId) &&
+        isValidId(data.tenantId) &&
+        isValidSlug(data.tenantSlug) &&
+        data.tenantName is string && data.tenantName.size() >= 1 && data.tenantName.size() <= 140 &&
+        isOptionalString(data, 'tenantLogoInitials', 12) &&
+        isOptionalString(data, 'tenantCoverImage', 100000) &&
+        isOptionalString(data, 'tenantAccentColor', 32) &&
+        isOptionalString(data, 'tenantCity', 120) &&
+        isOptionalString(data, 'tenantWhatsapp', 40) &&
+        data.referenceCode is string && data.referenceCode.size() >= 3 && data.referenceCode.size() <= 40 &&
+        data.customerDisplayName is string && data.customerDisplayName.size() >= 1 && data.customerDisplayName.size() <= 120 &&
+        data.serviceTitle is string && data.serviceTitle.size() >= 1 && data.serviceTitle.size() <= 160 &&
+        data.serviceDuration is number && data.serviceDuration >= 0 && data.serviceDuration <= 1440 &&
+        isOptionalString(data, 'staffMemberName', 120) &&
+        (!('visitType' in data) || data.visitType in ['in_person', 'online', 'home_visit']) &&
+        data.date is string && data.date.size() == 10 && data.date.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$') &&
+        data.time is string && data.time.size() >= 4 && data.time.size() <= 10 &&
+        (!('priceTRY' in data) || (data.priceTRY is number && data.priceTRY >= 0 && data.priceTRY <= 10000000)) &&
+        (!('priceUSD' in data) || (data.priceUSD is number && data.priceUSD >= 0 && data.priceUSD <= 1000000)) &&
+        isOptionalString(data, 'notes', 600) &&
+        data.status is string && data.status in ['pending', 'confirmed', 'completed', 'cancelled'] &&
+        data.revoked is bool &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidPushDevice(data, tenantId, deviceId, expectedRole) {
+      return data.keys().hasAll([
+          'id', 'tenantId', 'role', 'userUid', 'subscription',
+          'deviceLabel', 'platform', 'browser', 'endpointHash',
+          'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'tenantId', 'role', 'userUid', 'subscription',
+          'deviceLabel', 'platform', 'browser', 'endpointHash',
+          'userAgent', 'createdAt', 'updatedAt'
+        ]) &&
+        isValidId(data.id) && data.id == deviceId &&
+        isValidId(data.tenantId) && data.tenantId == tenantId &&
+        data.role is string && data.role == expectedRole &&
+        isValidId(data.userUid) &&
+        data.subscription is map &&
+        data.subscription.keys().hasAll(['endpoint', 'keys']) &&
+        data.subscription.endpoint is string &&
+        data.subscription.endpoint.size() >= 16 && data.subscription.endpoint.size() <= 2000 &&
+        data.subscription.endpoint.matches('^https://.*') &&
+        data.subscription.keys is map &&
+        data.subscription.keys.keys().hasAll(['p256dh', 'auth']) &&
+        data.subscription.keys.p256dh is string && data.subscription.keys.p256dh.size() >= 16 && data.subscription.keys.p256dh.size() <= 300 &&
+        data.subscription.keys.auth is string && data.subscription.keys.auth.size() >= 8 && data.subscription.keys.auth.size() <= 120 &&
+        data.deviceLabel is string && data.deviceLabel.size() >= 1 && data.deviceLabel.size() <= 120 &&
+        data.platform is string && data.platform.size() >= 1 && data.platform.size() <= 60 &&
+        data.browser is string && data.browser.size() >= 1 && data.browser.size() <= 60 &&
+        data.endpointHash is string && data.endpointHash.size() >= 16 && data.endpointHash.size() <= 64 &&
+        isOptionalString(data, 'userAgent', 300) &&
+        data.createdAt is string && data.createdAt.size() >= 10 && data.createdAt.size() <= 40 &&
+        data.updatedAt is string && data.updatedAt.size() >= 10 && data.updatedAt.size() <= 40;
     }
 
     function isValidInvoice(data, invoiceId) {
@@ -366,18 +476,20 @@ service cloud.firestore {
     // Public tenant storefronts (isolated per subsite; no private emails/credentials stored here)
     match /tenants/{tenantId} {
       allow get: if isValidId(tenantId) && (
-        resource.data.subscriptionStatus == 'active' ||
-        (isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid)))
+        resource == null ||
+        resource.data.get('subscriptionStatus', '') == 'active' ||
+        (isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.get('ownerUid', '') == request.auth.uid)))
       );
-      allow list: if resource.data.subscriptionStatus == 'active' || (isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid)));
+      allow list: if resource.data.get('subscriptionStatus', '') == 'active' ||
+        (isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.get('ownerUid', '') == request.auth.uid)));
       allow create: if isSignedIn() && isValidId(tenantId) && isValidTenant(incoming(), tenantId) && isAdmin();
       allow update: if isValidId(tenantId) && isValidTenant(incoming(), tenantId) && (
         isAdmin() ||
         (
           // Tier 1: Tenant owner can manage storefront content only (immutable subscription/permissions)
           isVerifiedUser() &&
-          existing().ownerUid == request.auth.uid &&
-          incoming().ownerUid == existing().ownerUid &&
+          existing().get('ownerUid', '') == request.auth.uid &&
+          incoming().get('ownerUid', '') == existing().get('ownerUid', '') &&
           incoming().planId == existing().planId &&
           incoming().subscriptionStatus == existing().subscriptionStatus &&
           incoming().subscriptionEnd == existing().subscriptionEnd &&
@@ -398,16 +510,16 @@ service cloud.firestore {
         (
           // Tier 3: Verified email recovery / first-login ownership claim for unclaimed/pending tenant
           isVerifiedUser() &&
-          (!('ownerUid' in existing()) || existing().ownerUid == '' || existing().ownerUid.matches('^pending-.*') || existing().ownerUid == request.auth.uid) &&
-          incoming().ownerUid == request.auth.uid &&
+          (existing().get('ownerUid', '') == '' || existing().get('ownerUid', '').matches('^pending-.*') || existing().get('ownerUid', '') == request.auth.uid) &&
+          incoming().get('ownerUid', '') == request.auth.uid &&
           incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt']) &&
           exists(/databases/$(database)/documents/tenantPrivate/$(tenantId)) &&
-          get(/databases/$(database)/documents/tenantPrivate/$(tenantId)).data.ownerEmail == request.auth.token.email
+          get(/databases/$(database)/documents/tenantPrivate/$(tenantId)).data.get('ownerEmail', '') == request.auth.token.email
         )
       );
       allow delete: if isSignedIn() && isValidId(tenantId) && isAdmin();
 
-      // Tenant-scoped Bookings subcollection (Master Gate enforced)
+      // Tenant-scoped Bookings subcollection (Zero Public Writes — Admin SDK backend handles online bookings)
       match /bookings/{bookingId} {
         allow get: if isSignedIn() && isValidId(tenantId) && isValidId(bookingId) && (isAdmin() || isTenantOwner(tenantId));
         allow list: if isSignedIn() && isValidId(tenantId) && (isAdmin() || isTenantOwner(tenantId));
@@ -423,22 +535,103 @@ service cloud.firestore {
             isAdmin() ||
             (
               isTenantOwner(tenantId) &&
-              !(existing().status in ['completed', 'cancelled']) &&
+              !(existing().get('status', '') in ['completed', 'cancelled']) &&
               incoming().diff(existing()).affectedKeys().hasOnly(['status', 'notes'])
             )
           );
         allow delete: if isSignedIn() && isValidId(tenantId) && isValidId(bookingId) && (isAdmin() || isTenantOwner(tenantId));
       }
+
+      // Per-slot lock documents (ZERO PII — visitors only read active non-cancelled slots for calendar UI)
+      match /slotLocks/{lockId} {
+        allow get: if isValidId(tenantId) && isValidId(lockId);
+        allow list: if isValidId(tenantId) &&
+          resource.data.get('tenantId', '') == tenantId &&
+          resource.data.get('status', '') != 'cancelled';
+        allow create: if isSignedIn() && isValidId(tenantId) && isValidId(lockId) &&
+          isValidSlotLock(incoming(), tenantId, lockId) &&
+          incoming().createdAt == request.time &&
+          incoming().updatedAt == request.time &&
+          exists(/databases/$(database)/documents/tenants/$(tenantId)) &&
+          (isAdmin() || isTenantOwner(tenantId));
+        allow update: if isSignedIn() && isValidId(tenantId) && isValidId(lockId) &&
+          isValidSlotLock(incoming(), tenantId, lockId) &&
+          incoming().tenantId == existing().tenantId &&
+          incoming().staffKey == existing().staffKey &&
+          incoming().date == existing().date &&
+          incoming().slotCode == existing().slotCode &&
+          incoming().slotMinute == existing().slotMinute &&
+          incoming().startMin == existing().startMin &&
+          incoming().endMin == existing().endMin &&
+          incoming().bookingId == existing().bookingId &&
+          incoming().createdAt == existing().createdAt &&
+          incoming().updatedAt == request.time &&
+          incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) &&
+          (isAdmin() || isTenantOwner(tenantId));
+        allow delete: if isSignedIn() && isValidId(tenantId) && isValidId(lockId) && (isAdmin() || isTenantOwner(tenantId));
+      }
+
+      // Persistent owner Web Push device subscriptions (strict tenant owner isolation)
+      match /pushDevices/{deviceId} {
+        allow get: if isSignedIn() && isValidId(tenantId) && isValidId(deviceId) && (isAdmin() || isTenantOwner(tenantId));
+        allow list: if isSignedIn() && isValidId(tenantId) && (isAdmin() || isTenantOwner(tenantId));
+        allow create: if isSignedIn() && isValidId(tenantId) && isValidId(deviceId) &&
+          isValidPushDevice(incoming(), tenantId, deviceId, 'owner') &&
+          (isAdmin() || (isTenantOwner(tenantId) && incoming().userUid == request.auth.uid));
+        allow update: if isSignedIn() && isValidId(tenantId) && isValidId(deviceId) &&
+          isValidPushDevice(incoming(), tenantId, deviceId, 'owner') &&
+          incoming().tenantId == existing().tenantId &&
+          incoming().userUid == existing().userUid &&
+          (isAdmin() || (isTenantOwner(tenantId) && existing().get('userUid', '') == request.auth.uid));
+        allow delete: if isSignedIn() && isValidId(tenantId) && isValidId(deviceId) && (isAdmin() || isTenantOwner(tenantId));
+      }
+
+      // Optional customer status push subscription (written exclusively by Admin SDK backend)
+      match /customerPush/{bookingId} {
+        allow get: if isSignedIn() && isValidId(tenantId) && isValidId(bookingId) && (isAdmin() || isTenantOwner(tenantId));
+        allow list: if isSignedIn() && isValidId(tenantId) && (isAdmin() || isTenantOwner(tenantId));
+        allow create, update: if false;
+        allow delete: if isSignedIn() && isValidId(tenantId) && isValidId(bookingId) && (isAdmin() || isTenantOwner(tenantId));
+      }
     }
 
-    // Isolated private tenant PII (owner email & account linkage)
+    // Public non-sensitive booking receipts (unguessable 128-bit token, allow get by token only, list restricted to Admin)
+    match /bookingReceipts/{receiptToken} {
+      allow get: if isValidReceiptToken(receiptToken) && (
+        resource == null ||
+        existing().get('revoked', false) == false ||
+        (isSignedIn() && (isAdmin() || isTenantOwner(existing().get('tenantId', ''))))
+      );
+      allow list: if isSignedIn() && isAdmin();
+      allow create: if isSignedIn() && isValidReceiptToken(receiptToken) &&
+        isValidBookingReceipt(incoming(), receiptToken) &&
+        incoming().revoked == false &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        exists(/databases/$(database)/documents/tenants/$(incoming().tenantId)) &&
+        (isAdmin() || isTenantOwner(incoming().tenantId));
+      allow update: if isSignedIn() && isValidReceiptToken(receiptToken) &&
+        isValidBookingReceipt(incoming(), receiptToken) &&
+        incoming().token == existing().token &&
+        incoming().bookingId == existing().bookingId &&
+        incoming().tenantId == existing().tenantId &&
+        incoming().referenceCode == existing().referenceCode &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        incoming().diff(existing()).affectedKeys().hasOnly(['status', 'revoked', 'updatedAt']) &&
+        (isAdmin() || isTenantOwner(existing().get('tenantId', '')));
+      allow delete: if isSignedIn() && isValidReceiptToken(receiptToken) && (isAdmin() || isTenantOwner(existing().get('tenantId', '')));
+    }
+
+    // Isolated private tenant PII (owner email & account linkage; create strictly Admin-only)
     match /tenantPrivate/{tenantId} {
       allow get: if isSignedIn() && isValidId(tenantId) && (
         isAdmin() ||
         (
           isVerifiedUser() && (
-            existing().ownerUid == request.auth.uid ||
-            existing().ownerEmail == request.auth.token.email
+            resource == null ||
+            existing().get('ownerUid', '') == request.auth.uid ||
+            existing().get('ownerEmail', '') == request.auth.token.email
           )
         )
       );
@@ -446,8 +639,8 @@ service cloud.firestore {
         isAdmin() ||
         (
           isVerifiedUser() && (
-            resource.data.ownerUid == request.auth.uid ||
-            resource.data.ownerEmail == request.auth.token.email
+            resource.data.get('ownerUid', '') == request.auth.uid ||
+            resource.data.get('ownerEmail', '') == request.auth.token.email
           )
         )
       );
@@ -457,17 +650,17 @@ service cloud.firestore {
         isAdmin() ||
         (
           isVerifiedUser() &&
-          existing().ownerUid == request.auth.uid &&
-          incoming().ownerUid == existing().ownerUid &&
+          existing().get('ownerUid', '') == request.auth.uid &&
+          incoming().get('ownerUid', '') == existing().get('ownerUid', '') &&
           incoming().diff(existing()).affectedKeys().hasOnly(['ownerEmail', 'updatedAt'])
         ) ||
         (
           // Verified client email recovery / first-login ownership claim for unclaimed/pending tenant
           isVerifiedUser() &&
-          (!('ownerUid' in existing()) || existing().ownerUid == '' || existing().ownerUid.matches('^pending-.*') || existing().ownerUid == request.auth.uid) &&
-          existing().ownerEmail == request.auth.token.email &&
-          incoming().ownerEmail == existing().ownerEmail &&
-          incoming().ownerUid == request.auth.uid &&
+          (existing().get('ownerUid', '') == '' || existing().get('ownerUid', '').matches('^pending-.*') || existing().get('ownerUid', '') == request.auth.uid) &&
+          existing().get('ownerEmail', '') == request.auth.token.email &&
+          incoming().get('ownerEmail', '') == existing().get('ownerEmail', '') &&
+          incoming().get('ownerUid', '') == request.auth.uid &&
           incoming().diff(existing()).affectedKeys().hasOnly(['ownerUid', 'updatedAt'])
         )
       );
@@ -478,9 +671,9 @@ service cloud.firestore {
     match /invoices/{invoiceId} {
       allow get: if isSignedIn() && isValidId(invoiceId) && (
         isAdmin() ||
-        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+        (isVerifiedUser() && (resource == null || existing().get('ownerUid', '') == request.auth.uid))
       );
-      allow list: if isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
+      allow list: if isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.get('ownerUid', '') == request.auth.uid));
       allow create: if isSignedIn() && isValidId(invoiceId) &&
         isValidInvoice(incoming(), invoiceId) &&
         incoming().createdAt == request.time &&
@@ -499,9 +692,9 @@ service cloud.firestore {
     match /renewalRequests/{requestId} {
       allow get: if isSignedIn() && isValidId(requestId) && (
         isAdmin() ||
-        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+        (isVerifiedUser() && (resource == null || existing().get('ownerUid', '') == request.auth.uid))
       );
-      allow list: if isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
+      allow list: if isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.get('ownerUid', '') == request.auth.uid));
       allow create: if isSignedIn() && isValidId(requestId) &&
         isValidRenewalRequest(incoming(), requestId) &&
         incoming().createdAt == request.time &&
@@ -522,9 +715,9 @@ service cloud.firestore {
     match /supportTickets/{ticketId} {
       allow get: if isSignedIn() && isValidId(ticketId) && (
         isAdmin() ||
-        (isVerifiedUser() && existing().ownerUid == request.auth.uid)
+        (isVerifiedUser() && (resource == null || existing().get('ownerUid', '') == request.auth.uid))
       );
-      allow list: if isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.ownerUid == request.auth.uid));
+      allow list: if isSignedIn() && (isAdmin() || (isVerifiedUser() && resource.data.get('ownerUid', '') == request.auth.uid));
       allow create: if isSignedIn() && isValidId(ticketId) &&
         isValidSupportTicket(incoming(), ticketId) &&
         incoming().createdAt == request.time &&
@@ -539,8 +732,8 @@ service cloud.firestore {
           (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'reply', 'repliedAt', 'priority'])) ||
           (
             isVerifiedUser() &&
-            existing().ownerUid == request.auth.uid &&
-            existing().status != 'closed' &&
+            existing().get('ownerUid', '') == request.auth.uid &&
+            existing().get('status', '') != 'closed' &&
             incoming().status == 'closed' &&
             incoming().diff(existing()).affectedKeys().hasOnly(['status'])
           )
@@ -554,6 +747,15 @@ service cloud.firestore {
       allow list: if isSignedIn() && isAdmin();
       allow create: if isSignedIn() && isValidId(logId) && isValidAuditLog(incoming(), logId) && isAdmin();
       allow update, delete: if false;
+    }
+
+    // Super Admin Web Push devices (strictly Admin-only)
+    match /adminPushDevices/{deviceId} {
+      allow get, list: if isSignedIn() && isAdmin();
+      allow create, update: if isSignedIn() && isValidId(deviceId) &&
+        isValidPushDevice(incoming(), 'admin', deviceId, 'admin') &&
+        isAdmin();
+      allow delete: if isSignedIn() && isValidId(deviceId) && isAdmin();
     }
   }
 }

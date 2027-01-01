@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import {
   AuthSession,
@@ -40,11 +40,13 @@ import {
 import {
   SUPER_ADMIN_EMAIL,
   auth,
+  consumePendingGoogleRedirect,
   getFirebaseIdToken,
   isSuperAdminUser,
   saveRememberedMasterEmail,
   signInWithGoogleUnified,
   signOutUnified,
+  translateFirebaseAuthError,
 } from '../firebase';
 import {
   deleteTenantFromFirestore,
@@ -60,9 +62,7 @@ import {
   sendMainSiteTestPing,
 } from '../utils/mainSiteBridge';
 import { downloadServerFirestoreBackup } from '../utils/adminBackup';
-import { MasterFinanceTab } from '../components/master/MasterFinanceTab';
 import { MasterAnalyticsTab } from '../components/master/MasterAnalyticsTab';
-import { MasterPresetsTab, getVisibleTemplateCount } from '../components/master/MasterPresetsTab';
 import { MasterShowcaseTab } from '../components/master/MasterShowcaseTab';
 import {
   getLandingShowcaseItems,
@@ -75,16 +75,91 @@ import { MasterInboxTab } from '../components/master/MasterInboxTab';
 import { MasterSeoTab } from '../components/master/MasterSeoTab';
 import { BrandEmblem } from '../components/BrandEmblem';
 import { PlatformNotificationBell } from '../components/PlatformNotificationBell';
-import {
-  MasterAuditLogTab,
-  MasterBackupTab,
-} from '../components/master/MasterSecurityBackupTab';
 import { MasterMonitoringTab } from '../components/master/MasterMonitoringTab';
-import { EditorTab, MasterSiteEditor } from '../components/master/MasterSiteEditor';
-import { MasterAiSiteBuilder } from '../components/master/MasterAiSiteBuilder';
+import type { EditorTab } from '../components/master/MasterSiteEditor';
 import { TenantHoverEyeButton } from '../components/master/TenantHoverEyeButton';
 import { TenantRowActions } from '../components/master/TenantRowActions';
 import { SiteHealthChecklist } from '../components/SiteHealthChecklist';
+import { ErrorBoundary } from '../components/ErrorBoundary';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+
+const MasterFinanceTab = lazyWithRetry(() =>
+  import('../components/master/MasterFinanceTab').then((m) => ({ default: m.MasterFinanceTab }))
+);
+const MasterPresetsTab = lazyWithRetry(() =>
+  import('../components/master/MasterPresetsTab').then((m) => ({ default: m.MasterPresetsTab }))
+);
+const MasterAuditLogTab = lazyWithRetry(() =>
+  import('../components/master/MasterSecurityBackupTab').then((m) => ({
+    default: m.MasterAuditLogTab,
+  }))
+);
+const MasterBackupTab = lazyWithRetry(() =>
+  import('../components/master/MasterSecurityBackupTab').then((m) => ({
+    default: m.MasterBackupTab,
+  }))
+);
+const MasterSiteEditor = lazyWithRetry(() =>
+  import('../components/master/MasterSiteEditor').then((m) => ({ default: m.MasterSiteEditor }))
+);
+const MasterAiSiteBuilder = lazyWithRetry(() =>
+  import('../components/master/MasterAiSiteBuilder').then((m) => ({
+    default: m.MasterAiSiteBuilder,
+  }))
+);
+
+const MASTER_EXTRA_TEMPLATE_SLUGS = [
+  'roast-mile-cafe',
+  'velvet-salon',
+  'lumiere-beauty',
+  'dentocare-riyadh',
+  'syal-express',
+];
+
+const MASTER_DUPLICATE_TEMPLATE_GROUPS: readonly string[][] = [
+  ['preset-salon', 'preset-printshop', 'preset-realestate'],
+  ['preset-specialty-cafe', 'roast-mile-cafe'],
+  ['lumiere-beauty', 'dentocare-riyadh', 'velvet-salon'],
+];
+
+function computeVisibleTemplateCount(state: PlatformState): number {
+  const hiddenKeys = new Set(state.settings.hiddenPresetIds || []);
+  const groupIndex = new Map<string, number>();
+  MASTER_DUPLICATE_TEMPLATE_GROUPS.forEach((group, idx) => {
+    group.forEach((key) => groupIndex.set(key, idx));
+  });
+  const allKeys = [
+    ...INDUSTRY_PRESETS.map((p) => p.id),
+    ...state.tenants
+      .filter((t) => MASTER_EXTRA_TEMPLATE_SLUGS.includes(t.slug))
+      .map((t) => t.slug),
+  ];
+  const seenGroups = new Set<number>();
+  let count = 0;
+  for (const rawKey of allKeys) {
+    if (hiddenKeys.has(rawKey)) continue;
+    const gIdx = groupIndex.get(rawKey);
+    if (gIdx !== undefined) {
+      if (seenGroups.has(gIdx)) continue;
+      seenGroups.add(gIdx);
+    }
+    count += 1;
+  }
+  return count;
+}
+
+const MasterTabFallback: React.FC<{ isLight: boolean }> = ({ isLight }) => (
+  <div
+    className={`rounded-2xl border p-10 flex flex-col items-center justify-center gap-3 text-xs font-bold ${
+      isLight
+        ? 'bg-white border-slate-200 text-slate-500'
+        : 'bg-slate-900 border-slate-800 text-slate-400'
+    }`}
+  >
+    <div className="w-7 h-7 rounded-full border-2 border-[#f15a29]/25 border-t-[#f15a29] animate-spin" />
+    <span>جارٍ تحميل القسم...</span>
+  </div>
+);
 import {
   buildTrackingSnippetPreview,
   evaluateTenantHealth,
@@ -167,7 +242,7 @@ interface MasterAdminPageProps {
   authReady?: boolean;
   onUpdateState: (next: PlatformState) => void;
   onLogin: (session: AuthSession) => void;
-  onLogout: () => void;
+  onLogout: () => void | Promise<void>;
   onNotify: (msg: string) => void;
 }
 
@@ -443,16 +518,50 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
     setShowAddTenant(true);
   };
 
+  useEffect(() => {
+    let active = true;
+    consumePendingGoogleRedirect()
+      .then(async (res) => {
+        if (!active) return;
+        if (res.user) {
+          if (!isSuperAdminUser(res.user)) {
+            await signOutUnified();
+            await onLogout();
+            setGateError('الدخول محصور بحساب المدير العام المعتمد فقط عبر Firebase Auth.');
+            return;
+          }
+          const verifiedEmail = res.user.email || SUPER_ADMIN_EMAIL;
+          saveRememberedMasterEmail(verifiedEmail);
+          onLogin({
+            role: 'master',
+            uid: res.user.uid,
+            email: verifiedEmail,
+            name: res.user.displayName || 'مدير المنصة',
+          });
+        } else if (res.error) {
+          const msg = translateFirebaseAuthError(res.error);
+          if (msg) setGateError(msg);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
   // Wait for Firebase Auth to restore persisted local session before showing the sign-in gate
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#f8f9fc] text-[#1e2268] flex items-center justify-center p-6">
+      <main
+        id="main-content"
+        className="min-h-screen bg-[#f8f9fc] text-[#1e2268] flex items-center justify-center p-6"
+      >
         <div className="flex flex-col items-center gap-3 text-xs text-slate-600 font-semibold">
           <BrandEmblem className="w-11 h-9 mb-1" />
           <div className="w-7 h-7 rounded-full border-2 border-[#ff723f]/25 border-t-[#f15a29] animate-spin" />
           <span>جارٍ استعادة جلسة المدير المحفوظة...</span>
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -461,7 +570,10 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
 
     if (signedInNonAdmin && !isSuperAdminUser(signedInNonAdmin)) {
       return (
-        <div className="min-h-screen bg-[#fff9f5] text-[#1e2268] flex items-center justify-center p-6">
+        <main
+          id="main-content"
+          className="min-h-screen bg-[#fff9f5] text-[#1e2268] flex items-center justify-center p-6"
+        >
           <div className="max-w-sm w-full bg-white border border-slate-200/80 rounded-3xl overflow-hidden text-center shadow-2xl shadow-indigo-950/10">
             <div
               className="px-7 py-6 text-white relative overflow-hidden flex flex-col items-center gap-2.5"
@@ -504,8 +616,7 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
               <button
                 type="button"
                 onClick={() => {
-                  onLogout();
-                  navigateTo('/', { replace: true });
+                  void onLogout();
                 }}
                 className="w-full text-center text-xs font-bold text-slate-500 hover:text-rose-600 transition-colors pt-1 cursor-pointer"
               >
@@ -513,7 +624,7 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
               </button>
             </div>
           </div>
-        </div>
+        </main>
       );
     }
 
@@ -524,6 +635,7 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
         const fbUser = await signInWithGoogleUnified();
         if (!isSuperAdminUser(fbUser)) {
           await signOutUnified();
+          await onLogout();
           setGateError('الدخول محصور بحساب المدير العام المعتمد فقط عبر Firebase Auth.');
           return;
         }
@@ -536,9 +648,9 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
           name: fbUser.displayName || 'مدير المنصة',
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : '';
-        if (!msg.includes('popup-closed-by-user')) {
-          setGateError('تعذّر إتمام تسجيل الدخول عبر Google. حاول مرة أخرى.');
+        const msg = translateFirebaseAuthError(err);
+        if (msg) {
+          setGateError(msg);
         }
       } finally {
         setGoogleBusy(false);
@@ -546,7 +658,10 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
     };
 
     return (
-      <div className="min-h-screen bg-[#fff9f5] text-[#1e2268] flex items-center justify-center p-6">
+      <main
+        id="main-content"
+        className="min-h-screen bg-[#fff9f5] text-[#1e2268] flex items-center justify-center p-6"
+      >
         <div className="max-w-sm w-full bg-white border border-slate-200/80 rounded-3xl overflow-hidden shadow-2xl shadow-indigo-950/10">
           <div
             className="px-7 py-6 text-white relative overflow-hidden"
@@ -607,7 +722,7 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
             </button>
           </div>
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -1677,7 +1792,7 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
           id: 'presets',
           label: 'التخصصات والقوالب',
           icon: Sparkles,
-          count: getVisibleTemplateCount(state),
+          count: computeVisibleTemplateCount(state),
         },
         {
           id: 'showcase',
@@ -2408,8 +2523,7 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
           <button
             type="button"
             onClick={() => {
-              onLogout();
-              navigateTo('/', { replace: true });
+              void onLogout();
             }}
             title="تسجيل الخروج"
             aria-label="تسجيل الخروج"
@@ -2732,8 +2846,7 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
             <button
               type="button"
               onClick={() => {
-                onLogout();
-                navigateTo('/', { replace: true });
+                void onLogout();
               }}
               title="تسجيل الخروج"
               aria-label="تسجيل الخروج"
@@ -3167,16 +3280,20 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
           )}
 
           {activeTab === 'ai_builder' && (
-            <MasterAiSiteBuilder
-              state={state}
-              onUpdateState={onUpdateState}
-              onOpenLiveEditor={(t, initialTab, repairFixes) => {
-                setLiveEditorInitialTab(initialTab);
-                setLiveEditorRepairFixes(repairFixes);
-                setLiveEditorTenantId(t.id);
-              }}
-              onNotify={onNotify}
-            />
+            <ErrorBoundary compact resetKey="ai_builder">
+              <Suspense fallback={<MasterTabFallback isLight={isLight} />}>
+                <MasterAiSiteBuilder
+                  state={state}
+                  onUpdateState={onUpdateState}
+                  onOpenLiveEditor={(t, initialTab, repairFixes) => {
+                    setLiveEditorInitialTab(initialTab);
+                    setLiveEditorRepairFixes(repairFixes);
+                    setLiveEditorTenantId(t.id);
+                  }}
+                  onNotify={onNotify}
+                />
+              </Suspense>
+            </ErrorBoundary>
           )}
 
           {activeTab === 'modules' && renderOptionalServicesEditor()}
@@ -4333,9 +4450,11 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
           )}
 
           {activeTab === 'presets' && (
-            <MasterPresetsTab
-              state={state}
-              isLight={isLight}
+            <ErrorBoundary compact resetKey="presets">
+              <Suspense fallback={<MasterTabFallback isLight={isLight} />}>
+                <MasterPresetsTab
+                  state={state}
+                  isLight={isLight}
               onCreateFromPreset={handleOpenFromPreset}
               onCloneTenant={openCloneModal}
               onEditTenant={(t) => setLiveEditorTenantId(t.id)}
@@ -4388,7 +4507,9 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
               }}
               onDeleteTenantPermanent={(t) => setDeleteModalTenant(t)}
               onAddTemplate={() => setActiveTab('ai_builder')}
-            />
+                />
+              </Suspense>
+            </ErrorBoundary>
           )}
 
           {activeTab === 'showcase' && (
@@ -4489,12 +4610,16 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
           )}
 
           {activeTab === 'finance' && (
-            <MasterFinanceTab
-              state={state}
-              isLight={isLight}
-              onUpdateState={onUpdateState}
-              onNotify={onNotify}
-            />
+            <ErrorBoundary compact resetKey="finance">
+              <Suspense fallback={<MasterTabFallback isLight={isLight} />}>
+                <MasterFinanceTab
+                  state={state}
+                  isLight={isLight}
+                  onUpdateState={onUpdateState}
+                  onNotify={onNotify}
+                />
+              </Suspense>
+            </ErrorBoundary>
           )}
 
           {activeTab === 'analytics' && (
@@ -4525,17 +4650,27 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
             />
           )}
 
-          {activeTab === 'audit' && <MasterAuditLogTab state={state} isLight={isLight} />}
+          {activeTab === 'audit' && (
+            <ErrorBoundary compact resetKey="audit">
+              <Suspense fallback={<MasterTabFallback isLight={isLight} />}>
+                <MasterAuditLogTab state={state} isLight={isLight} />
+              </Suspense>
+            </ErrorBoundary>
+          )}
 
           {activeTab === 'monitoring' && <MasterMonitoringTab state={state} isLight={isLight} />}
 
           {activeTab === 'backup' && (
-            <MasterBackupTab
-              state={state}
-              isLight={isLight}
-              onUpdateState={onUpdateState}
-              onNotify={onNotify}
-            />
+            <ErrorBoundary compact resetKey="backup">
+              <Suspense fallback={<MasterTabFallback isLight={isLight} />}>
+                <MasterBackupTab
+                  state={state}
+                  isLight={isLight}
+                  onUpdateState={onUpdateState}
+                  onNotify={onNotify}
+                />
+              </Suspense>
+            </ErrorBoundary>
           )}
           </div>
         </main>
@@ -5714,19 +5849,31 @@ export const MasterAdminPage: React.FC<MasterAdminPageProps> = ({
           const targetTenant = state.tenants.find((t) => t.id === liveEditorTenantId);
           if (!targetTenant) return null;
           return (
-            <MasterSiteEditor
-              tenant={targetTenant}
-              state={state}
-              initialTab={liveEditorInitialTab}
-              initialRepairFixes={liveEditorRepairFixes}
-              onSaveTenant={handleSaveLiveEditorTenant}
-              onClose={() => {
-                setLiveEditorTenantId(null);
-                setLiveEditorInitialTab(undefined);
-                setLiveEditorRepairFixes(undefined);
-              }}
-              onNotify={onNotify}
-            />
+            <ErrorBoundary compact resetKey={`editor-${targetTenant.id}`}>
+              <Suspense
+                fallback={
+                  <div className="fixed inset-0 z-[200] bg-slate-950/85 backdrop-blur-sm flex items-center justify-center p-6">
+                    <div className="w-full max-w-sm">
+                      <MasterTabFallback isLight={false} />
+                    </div>
+                  </div>
+                }
+              >
+                <MasterSiteEditor
+                  tenant={targetTenant}
+                  state={state}
+                  initialTab={liveEditorInitialTab}
+                  initialRepairFixes={liveEditorRepairFixes}
+                  onSaveTenant={handleSaveLiveEditorTenant}
+                  onClose={() => {
+                    setLiveEditorTenantId(null);
+                    setLiveEditorInitialTab(undefined);
+                    setLiveEditorRepairFixes(undefined);
+                  }}
+                  onNotify={onNotify}
+                />
+              </Suspense>
+            </ErrorBoundary>
           );
         })()}
 

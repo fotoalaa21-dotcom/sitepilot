@@ -46,9 +46,25 @@ function applySmartInputHints(el: HTMLElement): void {
   }
 }
 
+function resolveKeyboardLang(): 'ar' | 'tr' | 'en' {
+  if (typeof document !== 'undefined') {
+    const docLang = (document.documentElement.lang || '').toLowerCase();
+    if (docLang.startsWith('tr')) return 'tr';
+    if (docLang.startsWith('en')) return 'en';
+    if (docLang.startsWith('ar')) return 'ar';
+  }
+  try {
+    const saved = localStorage.getItem('sp_platform_lang');
+    if (saved === 'tr' || saved === 'en' || saved === 'ar') return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return 'ar';
+}
+
 /**
  * Mobile virtual keyboard accessory bar (md:hidden):
- * - Appears ONLY on small screens when a text/number/select field is focused AND the viewport shrinks (virtual keyboard open).
+ * - Appears ONLY on small screens when a text/number/select field is focused AND the virtual keyboard is genuinely open (keyboardHeight > 90).
  * - Provides Previous / Next / Done navigation and a Latin-digit field counter (e.g. 2 / 5).
  * - Automatically adds non-destructive inputMode & enterKeyHint hints to focused inputs.
  */
@@ -57,6 +73,9 @@ export const MobileKeyboardBar: React.FC = () => {
   const [bottomOffset, setBottomOffset] = useState(0);
   const [index, setIndex] = useState(0);
   const [total, setTotal] = useState(0);
+  const [lang, setLang] = useState<'ar' | 'tr' | 'en'>(() =>
+    typeof window !== 'undefined' ? resolveKeyboardLang() : 'ar'
+  );
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -64,6 +83,7 @@ export const MobileKeyboardBar: React.FC = () => {
     const isSmallScreen = () => window.innerWidth < 768;
 
     const sync = () => {
+      setLang(resolveKeyboardLang());
       if (!isSmallScreen()) {
         setVisible(false);
         return;
@@ -83,13 +103,13 @@ export const MobileKeyboardBar: React.FC = () => {
       const vv = window.visualViewport;
       if (vv) {
         const keyboardHeight = Math.max(0, window.innerHeight - (vv.height + vv.offsetTop));
-        // Show only when virtual keyboard is genuinely open or on touch mobile while typing
-        const shouldShow = keyboardHeight > 90 || 'ontouchstart' in window;
+        // Show only when virtual keyboard is genuinely open
+        const shouldShow = keyboardHeight > 90;
         setBottomOffset(keyboardHeight);
         setVisible(shouldShow && fields.length > 0);
       } else {
         setBottomOffset(0);
-        setVisible('ontouchstart' in window && fields.length > 0);
+        setVisible(false);
       }
     };
 
@@ -122,6 +142,10 @@ export const MobileKeyboardBar: React.FC = () => {
 
   if (!visible) return null;
 
+  const isLTR = lang === 'tr' || lang === 'en';
+  const kText = (ar: string, tr: string, en: string) =>
+    lang === 'tr' ? tr : lang === 'en' ? en : ar;
+
   const moveFocus = (delta: -1 | 1) => {
     const active = document.activeElement;
     if (!(active instanceof HTMLElement)) return;
@@ -143,9 +167,9 @@ export const MobileKeyboardBar: React.FC = () => {
 
   return (
     <div
-      dir="rtl"
+      dir={isLTR ? 'ltr' : 'rtl'}
       role="toolbar"
-      aria-label="أدوات التنقل بين حقول النموذج"
+      aria-label={kText('أدوات التنقل بين حقول النموذج', 'Form alanları arasında gezinme', 'Form field navigation')}
       style={{ bottom: `${bottomOffset}px`, zIndex: 10002 }}
       className="no-print md:hidden fixed inset-x-0 bg-[#1e2268]/95 backdrop-blur-md text-white border-t border-white/15 px-3 py-2 flex items-center justify-between gap-2 shadow-[0_-8px_24px_rgba(15,23,42,0.35)] pb-[max(0.5rem,env(safe-area-inset-bottom))]"
       onMouseDown={(e) => e.preventDefault()}
@@ -155,21 +179,21 @@ export const MobileKeyboardBar: React.FC = () => {
           type="button"
           onClick={() => moveFocus(-1)}
           disabled={index <= 0}
-          aria-label="الحقل السابق"
+          aria-label={kText('الحقل السابق', 'Önceki alan', 'Previous field')}
           className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
         >
           <ChevronUp className="w-3.5 h-3.5" />
-          <span>السابق</span>
+          <span>{kText('السابق', 'Önceki', 'Prev')}</span>
         </button>
         <button
           type="button"
           onClick={() => moveFocus(1)}
           disabled={index >= total - 1}
-          aria-label="الحقل التالي"
+          aria-label={kText('الحقل التالي', 'Sonraki alan', 'Next field')}
           className="px-2.5 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-35 text-xs font-bold inline-flex items-center gap-1 cursor-pointer"
         >
           <ChevronDown className="w-3.5 h-3.5" />
-          <span>التالي</span>
+          <span>{kText('التالي', 'Sonraki', 'Next')}</span>
         </button>
       </div>
 
@@ -183,7 +207,7 @@ export const MobileKeyboardBar: React.FC = () => {
         className="px-3.5 py-1.5 rounded-lg bg-[#f15a29] hover:bg-[#e0481e] text-white text-xs font-extrabold inline-flex items-center gap-1 cursor-pointer"
       >
         <Check className="w-3.5 h-3.5" />
-        <span>تم</span>
+        <span>{kText('تم', 'Bitti', 'Done')}</span>
       </button>
     </div>
   );

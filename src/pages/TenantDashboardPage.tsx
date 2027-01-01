@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   AuthSession,
@@ -58,12 +58,27 @@ import {
   startMainSiteCardPayment,
   syncOrderWithMainSite,
 } from '../utils/mainSiteBridge';
-import { TenantAnalyticsTab } from '../components/TenantAnalyticsTab';
 import { ArabicDatePicker, formatReadableDate } from '../components/ArabicDatePicker';
-import { TenantLivePreview } from '../components/TenantLivePreview';
 import { BrandEmblem } from '../components/BrandEmblem';
 import { PlatformNotificationBell } from '../components/PlatformNotificationBell';
 import { PWAInstallButton } from '../components/PWAInstallButton';
+import { ErrorBoundary } from '../components/ErrorBoundary';
+import { lazyWithRetry } from '../utils/lazyWithRetry';
+import { auth, resendVerificationEmailUnified } from '../firebase';
+
+const TenantAnalyticsTab = lazyWithRetry(() =>
+  import('../components/TenantAnalyticsTab').then((m) => ({ default: m.TenantAnalyticsTab }))
+);
+const TenantLivePreview = lazyWithRetry(() =>
+  import('../components/TenantLivePreview').then((m) => ({ default: m.TenantLivePreview }))
+);
+
+const TenantLazyFallback: React.FC = () => (
+  <div className="rounded-2xl border border-[#e6ecf5] bg-white p-10 flex flex-col items-center justify-center gap-3 text-xs font-bold text-slate-500">
+    <div className="w-7 h-7 rounded-full border-2 border-[#f15a29]/25 border-t-[#f15a29] animate-spin" />
+    <span>جارٍ تحميل القسم...</span>
+  </div>
+);
 import {
   buildOwnerWhatsappConfirmUrl,
   enableOwnerMobilePush,
@@ -95,6 +110,7 @@ import {
   Loader2,
   Lock,
   LogOut,
+  Mail,
   MessageCircle,
   Palette,
   PauseCircle,
@@ -102,6 +118,7 @@ import {
   Plus,
   Printer,
   QrCode,
+  RefreshCw,
   RotateCcw,
   Save,
   Search,
@@ -130,8 +147,9 @@ interface TenantDashboardPageProps {
   initialTab?: string;
   initialBookingId?: string;
   onUpdateState: (next: PlatformState) => void;
-  onLogout: () => void;
+  onLogout: () => void | Promise<void>;
   onNotify: (msg: string) => void;
+  onRefreshVerifiedSession?: () => Promise<void>;
 }
 
 type TenantTab =
@@ -164,7 +182,10 @@ export const TenantDashboardPage: React.FC<TenantDashboardPageProps> = ({
   onUpdateState,
   onLogout,
   onNotify,
+  onRefreshVerifiedSession,
 }) => {
+  const [verifyBusy, setVerifyBusy] = useState<'resend' | 'check' | null>(null);
+  const [mobilePreviewOpen, setMobilePreviewOpen] = useState(false);
   const [activeTab, setActiveTab] = useState<TenantTab>(() => {
     const queryParams =
       typeof window !== 'undefined' ? new URLSearchParams(window.location.search) : null;
@@ -422,13 +443,16 @@ export const TenantDashboardPage: React.FC<TenantDashboardPageProps> = ({
 
   if (!authReady) {
     return (
-      <div className="min-h-screen bg-[#f8f9fc] text-[#1e2268] flex items-center justify-center p-6">
+      <main
+        id="main-content"
+        className="min-h-screen bg-[#f8f9fc] text-[#1e2268] flex items-center justify-center p-6"
+      >
         <div className="flex flex-col items-center gap-3 text-xs text-slate-600 font-semibold">
           <BrandEmblem className="w-11 h-9 mb-1" />
           <div className="w-7 h-7 rounded-full border-2 border-[#ff723f]/25 border-t-[#f15a29] animate-spin" />
           <span>جارٍ استعادة جلستك المحفوظة...</span>
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -453,7 +477,10 @@ export const TenantDashboardPage: React.FC<TenantDashboardPageProps> = ({
       : '/dashboard';
 
     return (
-      <div className="min-h-screen bg-[#fff9f5] flex items-center justify-center p-6 text-[#1e2268]">
+      <main
+        id="main-content"
+        className="min-h-screen bg-[#fff9f5] flex items-center justify-center p-6 text-[#1e2268]"
+      >
         <div className="max-w-sm w-full bg-white border border-slate-200/80 rounded-3xl overflow-hidden text-center shadow-2xl shadow-indigo-950/10">
           <div
             className="px-7 py-6 text-white relative overflow-hidden flex flex-col items-center gap-2.5"
@@ -505,7 +532,7 @@ export const TenantDashboardPage: React.FC<TenantDashboardPageProps> = ({
             </button>
           </div>
         </div>
-      </div>
+      </main>
     );
   }
 
@@ -1540,8 +1567,7 @@ export const TenantDashboardPage: React.FC<TenantDashboardPageProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onLogout();
-                    navigateTo('/', { replace: true });
+                    void onLogout();
                   }}
                   title="تسجيل الخروج"
                   aria-label="تسجيل الخروج"
@@ -1615,8 +1641,7 @@ export const TenantDashboardPage: React.FC<TenantDashboardPageProps> = ({
                 <button
                   type="button"
                   onClick={() => {
-                    onLogout();
-                    navigateTo('/', { replace: true });
+                    void onLogout();
                   }}
                   title="تسجيل الخروج"
                   aria-label="تسجيل الخروج"
@@ -1647,6 +1672,77 @@ export const TenantDashboardPage: React.FC<TenantDashboardPageProps> = ({
           </div>
 
           <main id="main-content" className="p-6 max-w-5xl w-full mx-auto space-y-6">
+            {/* Email Verification Required Banner (prevents unsynced local changes for unverified email/password accounts) */}
+            {auth.currentUser && !auth.currentUser.emailVerified && !isMasterImpersonating && (
+              <div
+                role="alert"
+                className="no-print p-4 rounded-xl bg-amber-50 border border-amber-300 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs"
+              >
+                <div className="flex items-start gap-2.5">
+                  <Mail className="w-4 h-4 text-amber-700 shrink-0 mt-0.5" />
+                  <div className="space-y-0.5">
+                    <p className="font-extrabold text-amber-900">
+                      يرجى تأكيد بريدك الإلكتروني لحفظ ومزامنة بيانات موقعك سحابياً
+                    </p>
+                    <p className="text-amber-800 leading-relaxed">
+                      تم إرسال رابط التأكيد إلى{' '}
+                      <bdi dir="ltr" className="font-mono-num font-bold">
+                        {auth.currentUser.email}
+                      </bdi>
+                      . بعد الضغط على الرابط اضغط زر «تحققت من بريدي» لإتمام المزامنة الفورية.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={verifyBusy !== null}
+                    onClick={async () => {
+                      setVerifyBusy('resend');
+                      try {
+                        await resendVerificationEmailUnified(auth.currentUser);
+                        onNotify('تم إعادة إرسال رابط تأكيد البريد الإلكتروني. تحقق من بريدك (بما في ذلك الرسائل غير المرغوب فيها).');
+                      } catch {
+                        onNotify('تعذّر إعادة إرسال رابط التأكيد حالياً. حاول بعد دقيقة.');
+                      } finally {
+                        setVerifyBusy(null);
+                      }
+                    }}
+                    className="px-3.5 py-2 rounded-lg bg-white hover:bg-amber-100 border border-amber-300 text-amber-900 font-bold whitespace-nowrap cursor-pointer disabled:opacity-60"
+                  >
+                    {verifyBusy === 'resend' ? 'جارٍ الإرسال...' : 'إعادة إرسال رابط التأكيد'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={verifyBusy !== null}
+                    onClick={async () => {
+                      setVerifyBusy('check');
+                      try {
+                        const user = auth.currentUser;
+                        if (!user) return;
+                        await user.reload();
+                        await user.getIdToken(true);
+                        if (user.emailVerified) {
+                          await onRefreshVerifiedSession?.();
+                          onNotify('تم تأكيد بريدك الإلكتروني ومزامنة بيانات موقعك بنجاح.');
+                        } else {
+                          onNotify('لم يتم تأكيد البريد بعد. يرجى فتح رابط التأكيد في رسالتك أولاً.');
+                        }
+                      } catch {
+                        onNotify('تعذّر التحقق من حالة البريد حالياً. حاول مرة أخرى.');
+                      } finally {
+                        setVerifyBusy(null);
+                      }
+                    }}
+                    className="px-4 py-2 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold whitespace-nowrap inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${verifyBusy === 'check' ? 'animate-spin' : ''}`} />
+                    <span>{verifyBusy === 'check' ? 'جارٍ التحقق...' : 'تحققت من بريدي'}</span>
+                  </button>
+                </div>
+              </div>
+            )}
+
             {/* Automated Subscription Expiry Reminder Banner (expired, suspended, <=3 days urgent, <=7 days upcoming) */}
             {effSub !== 'active' ? (
               <div className="no-print p-4 rounded-xl bg-rose-50 border border-rose-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs">
@@ -2542,12 +2638,16 @@ export const TenantDashboardPage: React.FC<TenantDashboardPageProps> = ({
 
             {/* TAB 2B: SMART ANALYTICS */}
             {effectiveTab === 'analytics' && (
-              <TenantAnalyticsTab
-                tenant={tenant}
-                bookings={myBookings}
-                state={state}
-                canViewAnalytics={canViewAnalytics}
-              />
+              <ErrorBoundary compact resetKey="analytics">
+                <Suspense fallback={<TenantLazyFallback />}>
+                  <TenantAnalyticsTab
+                    tenant={tenant}
+                    bookings={myBookings}
+                    state={state}
+                    canViewAnalytics={canViewAnalytics}
+                  />
+                </Suspense>
+              </ErrorBoundary>
             )}
 
             {/* TAB 3: SERVICES & ADD-ON CONTENT MANAGEMENT */}
@@ -4502,11 +4602,64 @@ export const TenantDashboardPage: React.FC<TenantDashboardPageProps> = ({
                   </div>
                 </div>
 
-                {/* Live Interactive Preview Screen Column */}
-                <div className="xl:col-span-5 preview-isolated">
-                  <TenantLivePreview tenant={activeTenant} />
+                {/* Live Interactive Preview Screen Column (Desktop) */}
+                <div className="hidden xl:block xl:col-span-5 preview-isolated">
+                  <ErrorBoundary compact resetKey="live-preview-desktop">
+                    <Suspense fallback={<TenantLazyFallback />}>
+                      <TenantLivePreview tenant={activeTenant} />
+                    </Suspense>
+                  </ErrorBoundary>
                 </div>
                 </div>
+
+                {/* Quick Mobile/Tablet Floating Live Preview Button (< xl) */}
+                <div className="xl:hidden fixed bottom-5 start-5 z-40 no-print">
+                  <button
+                    type="button"
+                    onClick={() => setMobilePreviewOpen(true)}
+                    className="px-4 py-2.5 rounded-full bg-[#1e2268] hover:bg-[#2a2f82] text-white text-xs font-extrabold shadow-xl shadow-indigo-950/30 inline-flex items-center gap-2 cursor-pointer"
+                  >
+                    <Eye className="w-4 h-4 text-[#ff8d4a]" />
+                    <span>معاينة مباشرة</span>
+                  </button>
+                </div>
+
+                {/* Mobile/Tablet Slide-Over Preview Drawer */}
+                {mobilePreviewOpen && (
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="معاينة مباشرة للموقع"
+                    className="xl:hidden fixed inset-0 z-[180] bg-slate-950/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-3 sm:p-6"
+                    onClick={() => setMobilePreviewOpen(false)}
+                  >
+                    <div
+                      className="w-full max-w-2xl max-h-[90dvh] overflow-y-auto rounded-2xl bg-slate-900 border border-slate-700 p-4 space-y-3 shadow-2xl"
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-800">
+                        <span className="text-sm font-extrabold text-white inline-flex items-center gap-2">
+                          <Eye className="w-4 h-4 text-amber-400" />
+                          <span>معاينة مباشرة</span>
+                        </span>
+                        <button
+                          type="button"
+                          data-modal-close
+                          onClick={() => setMobilePreviewOpen(false)}
+                          aria-label="إغلاق المعاينة"
+                          className="p-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-slate-300 hover:text-white cursor-pointer"
+                        >
+                          <X className="w-4 h-4" />
+                        </button>
+                      </div>
+                      <ErrorBoundary compact resetKey="live-preview-mobile">
+                        <Suspense fallback={<TenantLazyFallback />}>
+                          <TenantLivePreview tenant={activeTenant} />
+                        </Suspense>
+                      </ErrorBoundary>
+                    </div>
+                  </div>
+                )}
               </div>
             )}
 

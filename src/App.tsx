@@ -5,11 +5,13 @@
 
 import { Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { onAuthStateChanged } from 'firebase/auth';
-import { AuthSession, PlatformState, TrafficSourceKey } from './types';
+import { onAuthStateChanged, User } from 'firebase/auth';
+import { doc, getDoc } from 'firebase/firestore/lite';
+import { AppLanguage, AuthSession, PlatformState, TrafficSourceKey } from './types';
 import {
   AUTH_KEY,
   STORAGE_KEY,
+  createCleanGuestState,
   loadAuthSession,
   loadPlatformState,
   saveAuthSession,
@@ -19,7 +21,9 @@ import {
   SUPER_ADMIN_EMAIL,
   auth,
   clearRememberedMasterEmail,
+  db,
   isSuperAdminUser,
+  markVerifiedAdminUid,
   saveRememberedMasterEmail,
   signInWithCustomTokenUnified,
   signOutUnified,
@@ -32,6 +36,9 @@ import {
 } from './utils/firestoreSync';
 import { mergeVisitInsights } from './utils/tenantExtras';
 import { clearBiometricProfile } from './utils/biometricAuth';
+import { clearAllPushSyncCache, disableOwnerMobilePush } from './utils/notifications';
+import { syncDocumentLocale } from './utils/formatters';
+import { ErrorBoundary } from './components/ErrorBoundary';
 import { MobileKeyboardBar } from './components/MobileKeyboardBar';
 import {
   loadCachedPublicSite,
@@ -47,7 +54,7 @@ import {
   navigateTo,
   parseCurrentRoute,
 } from './utils/router';
-import { lazyWithRetry } from './utils/lazyWithRetry';
+import { forceHardReload, lazyWithRetry } from './utils/lazyWithRetry';
 const LandingPage = lazyWithRetry(() =>
   import('./pages/LandingPage').then((m) => ({ default: m.LandingPage }))
 );
@@ -66,20 +73,102 @@ const CustomerBookingPage = lazyWithRetry(() =>
 const PublicReceiptPage = lazyWithRetry(() =>
   import('./pages/PublicReceiptPage').then((m) => ({ default: m.PublicReceiptPage }))
 );
-import { AlertTriangle, CheckCircle2, X } from 'lucide-react';
+import { AlertTriangle, CheckCircle2, RefreshCw, X } from 'lucide-react';
 
-const PageRouteFallback = () => (
-  <div
-    dir="rtl"
-    className="min-h-screen w-full flex items-center justify-center bg-[#f8f9fc]"
-    aria-label="جاري التحميل"
-  >
-    <div className="flex flex-col items-center gap-3">
-      <div className="w-9 h-9 rounded-full border-[3px] border-[#e6ecf5] border-t-[#f15a29] animate-spin" />
-      <span className="text-xs font-bold text-[#1e2268]/70">جاري التحميل...</span>
+const PageRouteFallback = () => {
+  const [isSlow, setIsSlow] = useState(false);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => setIsSlow(true), 7000);
+    return () => window.clearTimeout(timer);
+  }, []);
+
+  return (
+    <div
+      dir="rtl"
+      className="min-h-screen w-full flex items-center justify-center bg-[#f8f9fc] p-6"
+      aria-label="جاري التحميل"
+    >
+      <div className="flex flex-col items-center gap-3 text-center max-w-xs">
+        <div className="w-9 h-9 rounded-full border-[3px] border-[#e6ecf5] border-t-[#f15a29] animate-spin" />
+        <span className="text-xs font-bold text-[#1e2268]/70">جاري التحميل...</span>
+        {isSlow && (
+          <div className="mt-2 flex flex-col items-center gap-2.5">
+            <p className="text-[11px] font-medium text-slate-500">
+              يستغرق تحميل الصفحة وقتاً أطول من المعتاد.
+            </p>
+            <button
+              type="button"
+              onClick={() => forceHardReload()}
+              className="px-4 py-2 rounded-lg bg-[#1e2268] hover:bg-[#2a2f82] text-white text-xs font-bold inline-flex items-center gap-2 cursor-pointer transition-colors"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>إعادة تحميل الصفحة</span>
+            </button>
+          </div>
+        )}
+      </div>
     </div>
-  </div>
-);
+  );
+};
+
+const IMPORTANT_TOAST_RE = /تعذّر|تعذر|خطأ|لا يمكن|يرجى|فشل|انتهت|يجب/;
+
+const NotFoundView = () => {
+  const savedLang = ((): AppLanguage => {
+    try {
+      const l = localStorage.getItem('sp_platform_lang');
+      return l === 'tr' || l === 'en' ? l : 'ar';
+    } catch {
+      return 'ar';
+    }
+  })();
+
+  const copy =
+    savedLang === 'en'
+      ? {
+          code: '404',
+          title: 'Page Not Found',
+          desc: 'The link you followed may be broken or the page may have been removed.',
+          home: 'Back to Home',
+        }
+      : savedLang === 'tr'
+        ? {
+            code: '404',
+            title: 'Sayfa Bulunamadı',
+            desc: 'Açtığınız bağlantı geçersiz olabilir veya sayfa kaldırılmış olabilir.',
+            home: 'Ana Sayfaya Dön',
+          }
+        : {
+            code: '404',
+            title: 'الصفحة غير موجودة',
+            desc: 'الرابط الذي فتحته غير صحيح أو ربما تم نقل الصفحة أو حذفها.',
+            home: 'العودة للرئيسية',
+          };
+
+  return (
+    <main
+      id="main-content"
+      dir={savedLang === 'ar' ? 'rtl' : 'ltr'}
+      className="min-h-[100dvh] w-full flex items-center justify-center bg-[#f8f9fc] text-[#1e2268] p-6"
+    >
+      <div className="max-w-md w-full rounded-2xl bg-white border border-slate-200/80 shadow-lg p-8 text-center space-y-4">
+        <div className="inline-flex items-center justify-center px-3 py-1 rounded-lg bg-[#f15a29]/10 text-[#f15a29] font-extrabold text-sm font-mono-num">
+          {copy.code}
+        </div>
+        <h1 className="text-xl font-extrabold text-[#1e2268]">{copy.title}</h1>
+        <p className="text-sm text-slate-500 leading-relaxed">{copy.desc}</p>
+        <button
+          type="button"
+          onClick={() => navigateTo('/', { replace: true })}
+          className="px-5 py-2.5 rounded-xl bg-[#1e2268] hover:bg-[#2a2f82] text-white text-sm font-bold cursor-pointer transition-colors"
+        >
+          {copy.home}
+        </button>
+      </div>
+    </main>
+  );
+};
 
 export default function App() {
   const [route, setRoute] = useState<AppRoute>(() => parseCurrentRoute());
@@ -101,9 +190,11 @@ export default function App() {
     };
   });
   const [authReady, setAuthReady] = useState(false);
+  const [publicSiteLoading, setPublicSiteLoading] = useState(false);
   const [toast, setToast] = useState<{ id: number; msg: string } | null>(null);
 
   const stateRef = useRef<PlatformState>(state);
+  const sessionRef = useRef<AuthSession | null>(session);
   const lastSyncedRef = useRef<PlatformState>(state);
   const syncTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
@@ -112,6 +203,20 @@ export default function App() {
     stateRef.current = state;
   }, [state]);
 
+  useEffect(() => {
+    sessionRef.current = session;
+  }, [session]);
+
+  useEffect(() => {
+    try {
+      const saved = localStorage.getItem('sp_platform_lang');
+      const lang: AppLanguage = saved === 'tr' || saved === 'en' ? saved : 'ar';
+      syncDocumentLocale(lang);
+    } catch {
+      syncDocumentLocale('ar');
+    }
+  }, []);
+
   const handleNotify = useCallback((msg: string) => {
     const id = Date.now();
     if (toastTimerRef.current) {
@@ -119,7 +224,7 @@ export default function App() {
       toastTimerRef.current = null;
     }
     setToast({ id, msg });
-    const isImportantError = /تعذّر|تعذر|خطأ|لا يمكن|يرجى|فشل|انتهت|يجب/.test(msg);
+    const isImportantError = IMPORTANT_TOAST_RE.test(msg);
     if (!isImportantError) {
       toastTimerRef.current = window.setTimeout(() => {
         setToast((current) => (current?.id === id ? null : current));
@@ -270,13 +375,22 @@ export default function App() {
           return;
         }
 
+        const ssoIsMaster =
+          res.isMaster === true ||
+          (res.user && typeof res.user === 'object' ? res.user.isMaster === true : false);
+
         if (res.customToken) {
           try {
             const fbUser = await signInWithCustomTokenUnified(res.customToken);
             if (!active) return;
+            if (ssoIsMaster) {
+              markVerifiedAdminUid(fbUser.uid);
+            }
             handleNotify('تم تسجيل الدخول الموحّد بنجاح عبر المتجر الرئيسي.');
             if (isLoginPath || window.location.pathname === '/') {
-              navigateTo(isSuperAdminUser(fbUser) ? '/master-admin' : '/dashboard');
+              const targetBase = ssoIsMaster || isSuperAdminUser(fbUser) ? '/master-admin' : '/dashboard';
+              const targetUrl = nextSearch ? `${targetBase}?${nextSearch}` : targetBase;
+              navigateTo(isSafeInternalDashboardUrl(targetUrl) ? targetUrl : targetBase);
             }
             return;
           } catch {
@@ -306,7 +420,7 @@ export default function App() {
             : 'تم التحقق من رمز المتجر الرئيسي — أكمل تسجيل الدخول للمتابعة.'
         );
         if (!isLoginPath) {
-          navigateTo('/login');
+          navigateTo(nextSearch ? `/login?${nextSearch}` : '/login');
         }
       })
       .catch(() => {
@@ -385,6 +499,7 @@ export default function App() {
         });
       }
 
+      setPublicSiteLoading(true);
       loadCachedPublicSite(lookup)
         .then(({ tenant, usdToTryRate }) => {
           if (cancelled) return;
@@ -411,12 +526,20 @@ export default function App() {
             return merged;
           });
         })
-        .catch(() => {});
+        .catch(() => {})
+        .finally(() => {
+          if (!cancelled) {
+            setPublicSiteLoading(false);
+          }
+        });
 
       return () => {
         cancelled = true;
+        setPublicSiteLoading(false);
       };
     }
+
+    setPublicSiteLoading(false);
 
     // Non-bio routes (Landing / Login / Dashboards): respect 3-min anonymous session TTL cache
     const PUBLIC_LIST_CACHE_KEY = 'sp_pub_list_fetched_at_v1';
@@ -571,7 +694,32 @@ export default function App() {
         return;
       }
 
-      if (isSuperAdminUser(fbUser)) {
+      let resolvedIsMaster = isSuperAdminUser(fbUser);
+      if (!resolvedIsMaster) {
+        try {
+          const tokenRes = await fbUser.getIdTokenResult();
+          const claims = tokenRes?.claims as Record<string, unknown> | undefined;
+          if (
+            claims?.isMaster === true ||
+            claims?.admin === true ||
+            (typeof claims?.role === 'string' && claims.role.toLowerCase() === 'super_admin')
+          ) {
+            resolvedIsMaster = true;
+          } else if (fbUser.emailVerified) {
+            const adminDocSnap = await getDoc(doc(db, 'admins', fbUser.uid));
+            if (adminDocSnap.exists()) {
+              resolvedIsMaster = true;
+            }
+          }
+        } catch {
+          // Non-fatal fallback
+        }
+        if (resolvedIsMaster) {
+          markVerifiedAdminUid(fbUser.uid);
+        }
+      }
+
+      if (resolvedIsMaster) {
         const masterEmail = fbUser.email || SUPER_ADMIN_EMAIL;
         saveRememberedMasterEmail(masterEmail);
         const masterSession: AuthSession = {
@@ -675,6 +823,142 @@ export default function App() {
     };
   }, []);
 
+  const resolveMasterStatus = useCallback(async (fbUser: User): Promise<boolean> => {
+    if (isSuperAdminUser(fbUser)) {
+      markVerifiedAdminUid(fbUser.uid);
+      return true;
+    }
+    let resolvedIsMaster = false;
+    try {
+      const tokenRes = await fbUser.getIdTokenResult();
+      const claims = tokenRes?.claims as Record<string, unknown> | undefined;
+      if (
+        claims?.isMaster === true ||
+        claims?.admin === true ||
+        (typeof claims?.role === 'string' && claims.role.toLowerCase() === 'super_admin')
+      ) {
+        resolvedIsMaster = true;
+      } else if (fbUser.emailVerified) {
+        const adminDocSnap = await getDoc(doc(db, 'admins', fbUser.uid));
+        if (adminDocSnap.exists()) {
+          resolvedIsMaster = true;
+        }
+      }
+    } catch {
+      // Non-fatal fallback
+    }
+    if (resolvedIsMaster) {
+      markVerifiedAdminUid(fbUser.uid);
+    }
+    return resolvedIsMaster;
+  }, []);
+
+  const ensureAuthorizedData = useCallback(
+    async (
+      fbUser: User
+    ): Promise<{ isMaster: boolean; tenants: PlatformState['tenants'] }> => {
+      const isMaster = await resolveMasterStatus(fbUser);
+      if (isMaster || fbUser.emailVerified) {
+        try {
+          const authUpdates = await loadAuthorizedFirestoreData(fbUser, stateRef.current);
+          if (Object.keys(authUpdates).length > 0) {
+            const nextMerged: PlatformState = { ...stateRef.current, ...authUpdates };
+            stateRef.current = nextMerged;
+            lastSyncedRef.current = nextMerged;
+            savePlatformState(nextMerged);
+            setState((prev) => {
+              const merged: PlatformState = { ...prev, ...authUpdates };
+              stateRef.current = merged;
+              lastSyncedRef.current = merged;
+              return merged;
+            });
+            return { isMaster, tenants: nextMerged.tenants };
+          }
+        } catch {
+          // Non-fatal fallback to current state
+        }
+      }
+      return { isMaster, tenants: stateRef.current.tenants };
+    },
+    [resolveMasterStatus]
+  );
+
+  const handleRefreshVerifiedSession = useCallback(async () => {
+    const user = auth.currentUser;
+    if (!user) return;
+    const isMaster = await resolveMasterStatus(user);
+    const localSnapshotBeforeLoad = stateRef.current;
+    try {
+      const authUpdates = await loadAuthorizedFirestoreData(user, localSnapshotBeforeLoad);
+      let merged: PlatformState = localSnapshotBeforeLoad;
+      if (Object.keys(authUpdates).length > 0) {
+        const localOwnedNewTenants = localSnapshotBeforeLoad.tenants.filter(
+          (t) =>
+            (t.ownerUid === user.uid ||
+              (user.email && t.ownerEmail.toLowerCase() === user.email.toLowerCase())) &&
+            !(authUpdates.tenants || []).some((remote) => remote.id === t.id)
+        );
+        merged = {
+          ...localSnapshotBeforeLoad,
+          ...authUpdates,
+          tenants: authUpdates.tenants
+            ? [...authUpdates.tenants, ...localOwnedNewTenants]
+            : localSnapshotBeforeLoad.tenants,
+        };
+        setState(merged);
+        savePlatformState(merged);
+        stateRef.current = merged;
+        lastSyncedRef.current = {
+          ...merged,
+          tenants: authUpdates.tenants || merged.tenants,
+        };
+        if (localOwnedNewTenants.length > 0) {
+          await persistPlatformStateDiff(lastSyncedRef.current, merged, user).catch(() => {});
+          lastSyncedRef.current = merged;
+        }
+      } else {
+        await persistPlatformStateDiff(
+          { ...localSnapshotBeforeLoad, tenants: [] },
+          localSnapshotBeforeLoad,
+          user
+        ).catch(() => {});
+        lastSyncedRef.current = localSnapshotBeforeLoad;
+      }
+
+      if (isMaster) {
+        const masterSession: AuthSession = {
+          role: 'master',
+          uid: user.uid,
+          email: user.email || SUPER_ADMIN_EMAIL,
+          name: user.displayName || 'مدير المنصة',
+        };
+        setSession(masterSession);
+        saveAuthSession(masterSession);
+        return;
+      }
+
+      const emailLower = (user.email || '').toLowerCase();
+      const matched = merged.tenants.find(
+        (t) =>
+          t.ownerUid === user.uid ||
+          (emailLower && t.ownerEmail.toLowerCase() === emailLower)
+      );
+      if (matched) {
+        const tenantSession: AuthSession = {
+          role: 'tenant',
+          uid: user.uid,
+          email: user.email || matched.ownerEmail,
+          name: matched.name,
+          tenantId: matched.id,
+        };
+        setSession(tenantSession);
+        saveAuthSession(tenantSession);
+      }
+    } catch {
+      // Caller notifies user if needed
+    }
+  }, [resolveMasterStatus]);
+
   const handleUpdateState = useCallback((next: PlatformState) => {
     const prevSnapshot = stateRef.current;
     setState(next);
@@ -724,14 +1008,82 @@ export default function App() {
     saveAuthSession(nextSession);
   }, []);
 
-  const handleLogout = useCallback(() => {
-    setSession(null);
-    saveAuthSession(null);
+  const handleLogout = useCallback(async () => {
+    if (syncTimerRef.current) {
+      window.clearTimeout(syncTimerRef.current);
+      syncTimerRef.current = null;
+    }
+
+    const activeSession = sessionRef.current;
+    if (activeSession?.role === 'master') {
+      await disableOwnerMobilePush('platform', 'admin').catch(() => false);
+    } else if (activeSession?.role === 'tenant' && activeSession.tenantId) {
+      await disableOwnerMobilePush(activeSession.tenantId, 'owner').catch(() => false);
+    }
+    clearAllPushSyncCache();
+
+    try {
+      await signOutUnified();
+    } catch {
+      // Ignore if session was local-only
+    }
+
+    try {
+      const exactLocalKeys = [
+        STORAGE_KEY,
+        AUTH_KEY,
+        'sp_push_sync_fp_v1',
+        'sp_push_sync_cache_v1',
+        'sp_sent_expiry_reminders_v1',
+        'sp_tenant_funnel_v1',
+        'sp_tenant_link_clicks_v1',
+      ];
+      for (const k of exactLocalKeys) {
+        localStorage.removeItem(k);
+      }
+      const dynamicLocalKeys: string[] = [];
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const key = localStorage.key(i);
+        if (key && key.startsWith('site_snapshots_v1_')) {
+          dynamicLocalKeys.push(key);
+        }
+      }
+      for (const k of dynamicLocalKeys) {
+        localStorage.removeItem(k);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
+    try {
+      sessionStorage.removeItem('sp_pub_list_fetched_at_v1');
+      sessionStorage.removeItem('sp_sso_prefill_email_v1');
+      const dynamicSessionKeys: string[] = [];
+      for (let i = 0; i < sessionStorage.length; i += 1) {
+        const key = sessionStorage.key(i);
+        if (key && (key.startsWith('sp_draft_') || key.startsWith('sp_pub_site_'))) {
+          dynamicSessionKeys.push(key);
+        }
+      }
+      for (const k of dynamicSessionKeys) {
+        sessionStorage.removeItem(k);
+      }
+    } catch {
+      // Ignore storage errors
+    }
+
     clearPostLoginRedirect();
     clearRememberedMasterEmail();
-    signOutUnified().catch(() => {
-      // Ignore if session was local-only
-    });
+
+    const cleanState = createCleanGuestState();
+    sessionRef.current = null;
+    setSession(null);
+    saveAuthSession(null);
+    stateRef.current = cleanState;
+    lastSyncedRef.current = cleanState;
+    setState(cleanState);
+
+    navigateTo('/', { replace: true });
   }, []);
 
   const handleRecordVisit = useCallback((tenantId: string, source: TrafficSourceKey = 'direct') => {
@@ -779,73 +1131,88 @@ export default function App() {
       <a href="#main-content" className="sp-skip-link">
         تخطي إلى المحتوى الرئيسي
       </a>
-      <Suspense fallback={<PageRouteFallback />}>
-        {/* Strictly Isolated Route Layouts: Zero Shared Navigation Bar */}
-        {route.page === 'landing' && hostMatchedTenant && !isAuthLoginQuery && (
-          <CustomerBookingPage
-            slug={hostMatchedTenant.slug}
-            state={state}
-            onUpdateState={handleUpdateState}
-            onRecordVisit={handleRecordVisit}
-          />
-        )}
+      <ErrorBoundary resetKey={route.page}>
+        <Suspense fallback={<PageRouteFallback />}>
+          {/* Strictly Isolated Route Layouts: Zero Shared Navigation Bar */}
+          {route.page === 'landing' && hostMatchedTenant && !isAuthLoginQuery && (
+            <CustomerBookingPage
+              slug={hostMatchedTenant.slug}
+              state={state}
+              loadingSite={publicSiteLoading}
+              onUpdateState={handleUpdateState}
+              onRecordVisit={handleRecordVisit}
+            />
+          )}
 
-        {route.page === 'landing' && (!hostMatchedTenant || isAuthLoginQuery) && (
-          <LandingPage
-            state={state}
-            session={session}
-            onUpdateState={handleUpdateState}
-            onLogin={handleLogin}
-          />
-        )}
+          {route.page === 'landing' && (!hostMatchedTenant || isAuthLoginQuery) && (
+            <LandingPage
+              state={state}
+              session={session}
+              onUpdateState={handleUpdateState}
+              onLogin={handleLogin}
+              onLogout={handleLogout}
+              onEnsureAuthorizedData={ensureAuthorizedData}
+            />
+          )}
 
-        {route.page === 'login' && (
-          <LoginPage state={state} onLogin={handleLogin} />
-        )}
+          {route.page === 'login' && (
+            <LoginPage
+              state={state}
+              session={session}
+              authReady={authReady}
+              onLogin={handleLogin}
+              onEnsureAuthorizedData={ensureAuthorizedData}
+            />
+          )}
 
-        {route.page === 'master-admin' && (
-          <MasterAdminPage
-            state={state}
-            session={session}
-            authReady={authReady}
-            onUpdateState={handleUpdateState}
-            onLogin={handleLogin}
-            onLogout={handleLogout}
-            onNotify={handleNotify}
-          />
-        )}
+          {route.page === 'master-admin' && (
+            <MasterAdminPage
+              state={state}
+              session={session}
+              authReady={authReady}
+              onUpdateState={handleUpdateState}
+              onLogin={handleLogin}
+              onLogout={handleLogout}
+              onNotify={handleNotify}
+            />
+          )}
 
-        {route.page === 'dashboard' && (
-          <TenantDashboardPage
-            state={state}
-            session={session}
-            authReady={authReady}
-            impersonateTenantId={route.impersonateTenantId}
-            initialTab={route.initialTab}
-            initialBookingId={route.bookingId}
-            onUpdateState={handleUpdateState}
-            onLogout={handleLogout}
-            onNotify={handleNotify}
-          />
-        )}
+          {route.page === 'dashboard' && (
+            <TenantDashboardPage
+              state={state}
+              session={session}
+              authReady={authReady}
+              impersonateTenantId={route.impersonateTenantId}
+              initialTab={route.initialTab}
+              initialBookingId={route.bookingId}
+              onUpdateState={handleUpdateState}
+              onLogout={handleLogout}
+              onNotify={handleNotify}
+              onRefreshVerifiedSession={handleRefreshVerifiedSession}
+            />
+          )}
 
-        {route.page === 'booking-view' && (
-          <CustomerBookingPage
-            slug={route.slug}
-            state={state}
-            onUpdateState={handleUpdateState}
-            onRecordVisit={handleRecordVisit}
-          />
-        )}
+          {route.page === 'booking-view' && (
+            <CustomerBookingPage
+              slug={route.slug}
+              state={state}
+              loadingSite={publicSiteLoading}
+              onUpdateState={handleUpdateState}
+              onRecordVisit={handleRecordVisit}
+            />
+          )}
 
-        {route.page === 'receipt' && <PublicReceiptPage token={route.token} />}
-      </Suspense>
+          {route.page === 'receipt' && <PublicReceiptPage token={route.token} />}
+
+          {route.page === 'not-found' && <NotFoundView />}
+        </Suspense>
+      </ErrorBoundary>
 
       {/* Sleek Centered Auto-Dismiss Action Badge across Master & Client Dashboards */}
       {toast &&
         createPortal(
           (() => {
-            const isWarning = /تعذّر|خطأ|لا يمكن|يرجى|فشل|انتهت|يجب/.test(toast.msg);
+            const isWarning = IMPORTANT_TOAST_RE.test(toast.msg);
             return (
               <div
                 dir="rtl"

@@ -1,0 +1,9 @@
+{
+  "firestore": {
+    "database": "ai-studio-websaaspro-a5bfc592-f9c4-47f5-8315-103294b3ea8b",
+    "rules": "firestore.rules"
+  },
+  "storage": {
+    "rules": "storage.rules"
+  }
+}

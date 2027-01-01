@@ -4,7 +4,8 @@ export type AppRoute =
   | { page: 'master-admin'; tenantId?: string; bookingId?: string }
   | { page: 'dashboard'; impersonateTenantId?: string; initialTab?: string; bookingId?: string }
   | { page: 'booking-view'; slug: string }
-  | { page: 'receipt'; token: string };
+  | { page: 'receipt'; token: string }
+  | { page: 'not-found'; path: string };
 
 export const POST_LOGIN_REDIRECT_KEY = 'sitepilot_post_login_redirect_v1';
 
@@ -45,7 +46,11 @@ export function parseCurrentRoute(): AppRoute {
     return { page: 'booking-view', slug: rootSlug };
   }
 
-  return { page: 'landing' };
+  if (rawPath === '/') {
+    return { page: 'landing' };
+  }
+
+  return { page: 'not-found', path: rawPath };
 }
 
 export function isSafeInternalDashboardUrl(url: string): boolean {

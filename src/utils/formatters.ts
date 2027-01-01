@@ -197,3 +197,9 @@ export function saveLanguagePreference(storageKey: string, lang: AppLanguage): v
     // ignore storage errors
   }
 }
+
+export function syncDocumentLocale(lang: AppLanguage): void {
+  if (typeof document === 'undefined') return;
+  document.documentElement.lang = lang;
+  document.documentElement.dir = lang === 'tr' || lang === 'en' ? 'ltr' : 'rtl';
+}

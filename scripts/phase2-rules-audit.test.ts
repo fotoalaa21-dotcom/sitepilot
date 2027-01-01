@@ -872,15 +872,18 @@ async function runAuditSuite() {
     assert.equal(rebook.ok, true, 'Authorized rebooking after cancellation must succeed through rules');
   });
 
-  // 11. Verify production firestore.rules was NOT modified and DRAFT v3 preserves all existing collections + Zero Public Writes
-  await check('التحقق من عدم تعديل firestore.rules الإنتاجية وفرض Zero Public Writes في المسودة', async () => {
+  // 11. Verify hardened firestore.rules enforces Zero Public Writes, preserves all collections, and locks tenantPrivate creation to Admin
+  await check('التحقق من تحصين firestore.rules الإنتاجية وفرض Zero Public Writes ومنع الاستيلاء على tenantPrivate', async () => {
     const prodRules = fs.readFileSync(path.resolve(process.cwd(), 'firestore.rules'), 'utf8');
-    const draftRules = fs.readFileSync(path.resolve(process.cwd(), 'DRAFT_firestore.rules'), 'utf8');
 
-    assert.equal(prodRules.includes('match /slotLocks/'), false, 'Production firestore.rules must remain untouched');
-    assert.equal(prodRules.includes('match /bookingReceipts/'), false, 'Production firestore.rules must remain untouched');
-    assert.ok(draftRules.includes('Zero Public Writes v3'), 'DRAFT_firestore.rules must be v3 Zero Public Writes');
-    assert.equal(draftRules.includes("incoming().source == 'online'"), false, 'No public visitor online-booking bypass may remain in DRAFT_firestore.rules');
+    assert.equal(fs.existsSync(path.resolve(process.cwd(), 'DRAFT_firestore.rules')), false, 'DRAFT_firestore.rules must be deleted');
+    assert.ok(prodRules.includes('Zero Public Writes v3'), 'firestore.rules must enforce Zero Public Writes v3');
+    assert.equal(prodRules.includes("incoming().source == 'online'"), false, 'No public visitor online-booking bypass may remain in firestore.rules');
+    assert.equal(
+      prodRules.includes('(isVerifiedUser() && incoming().ownerUid == request.auth.uid && incoming().ownerEmail == request.auth.token.email)'),
+      false,
+      'tenantPrivate create hijacking bypass must NOT exist in firestore.rules'
+    );
 
     for (const existingBlock of [
       'match /{document=**}',
@@ -897,7 +900,7 @@ async function runAuditSuite() {
       'match /supportTickets/{ticketId}',
       'match /auditLogs/{logId}',
     ]) {
-      assert.ok(draftRules.includes(existingBlock), `DRAFT_firestore.rules must preserve ${existingBlock}`);
+      assert.ok(prodRules.includes(existingBlock), `firestore.rules must preserve ${existingBlock}`);
     }
   });
 

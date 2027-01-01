@@ -28,11 +28,13 @@ import {
   resolveCustomerDisplayCurrency,
   resolveInitialLanguage,
   saveLanguagePreference,
+  syncDocumentLocale,
   tryToUsd,
   usdToTry,
 } from '../utils/formatters';
 import {
   auth,
+  consumePendingGoogleRedirect,
   isSuperAdminUser,
   registerWithEmailUnified,
   signInWithGoogleUnified,
@@ -48,6 +50,7 @@ import {
   ExternalLink,
   Globe,
   Loader2,
+  LogOut,
   MessageCircle,
   Palette,
   PenTool,
@@ -79,6 +82,10 @@ interface LandingPageProps {
   session: AuthSession | null;
   onUpdateState: (next: PlatformState) => void;
   onLogin: (session: AuthSession) => void;
+  onLogout?: () => void | Promise<void>;
+  onEnsureAuthorizedData: (
+    fbUser: import('firebase/auth').User
+  ) => Promise<{ isMaster: boolean; tenants: PlatformState['tenants'] }>;
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({
@@ -86,6 +93,8 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   session,
   onUpdateState,
   onLogin,
+  onLogout,
+  onEnsureAuthorizedData,
 }) => {
   const [billingCycle, setBillingCycle] = useState<'monthly' | 'yearly'>('yearly');
   const [projectFilter, setProjectFilter] = useState<
@@ -98,6 +107,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   const [lang, setLang] = useState<AppLanguage>(() =>
     resolveInitialLanguage('sp_platform_lang', ['ar', 'tr', 'en'], 'ar')
   );
+  const [ssoInitialEmail] = useState<string>(() => {
+    if (typeof window === 'undefined') return '';
+    try {
+      return sessionStorage.getItem('sp_sso_prefill_email_v1') || '';
+    } catch {
+      return '';
+    }
+  });
   const currency = resolveCustomerDisplayCurrency(lang);
   const exchangeRate = state.settings.usdToTryRate || DEFAULT_USD_TO_TRY_RATE;
   const isLTR = lang === 'tr' || lang === 'en';
@@ -105,9 +122,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     lang === 'tr' ? trText : lang === 'en' ? enText : ar;
   const ForwardArrow = isLTR ? ArrowRight : ArrowLeft;
 
+  useEffect(() => {
+    syncDocumentLocale(lang);
+  }, [lang]);
+
   const handleLangChange = (nextLang: AppLanguage) => {
     setLang(nextLang);
     saveLanguagePreference('sp_platform_lang', nextLang);
+    syncDocumentLocale(nextLang);
   };
 
   const [isScrolled, setIsScrolled] = useState(false);
@@ -308,23 +330,26 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     setAuthModal('register');
   };
 
-  const routeAuthenticatedUser = (
-    fbUser: { uid: string; email: string | null; displayName: string | null },
-    isAdmin: boolean
+  const routeAuthenticatedUser = async (
+    fbUser: import('firebase/auth').User,
+    isAdminHint: boolean
   ) => {
-    if (isAdmin) {
+    const { isMaster, tenants } = await onEnsureAuthorizedData(fbUser);
+    if (isAdminHint || isMaster) {
       onLogin({
         role: 'master',
         uid: fbUser.uid,
         email: fbUser.email || MASTER_ADMIN_EMAIL,
         name: fbUser.displayName || 'مدير المنصة',
       });
-      closeAuthModal();
+      setAuthModal(null);
+      navigateTo('/master-admin');
       return;
     }
 
     const emailLower = (fbUser.email || '').toLowerCase();
-    const matchedTenant = state.tenants.find(
+    const searchPool = tenants.length > 0 ? tenants : state.tenants;
+    const matchedTenant = searchPool.find(
       (t) =>
         t.ownerUid === fbUser.uid ||
         (emailLower && t.ownerEmail.toLowerCase() === emailLower)
@@ -366,18 +391,40 @@ export const LandingPage: React.FC<LandingPageProps> = ({
       setRegName(fbUser.displayName);
     }
     setGoogleVerifiedHint(
-      `تم الربط بحساب Google بنجاح (${fbUser.email || ''}) — أكمل بيانات نشاطك الآن.`
+      tr(
+        `تم الربط بحساب Google بنجاح (${fbUser.email || ''}) — أكمل بيانات نشاطك الآن.`,
+        `Google hesabı bağlandı (${fbUser.email || ''}) — işletme bilgilerinizi tamamlayın.`,
+        `Connected with Google (${fbUser.email || ''}) — complete your business details below.`
+      )
     );
     setAuthError('');
     setAuthModal('register');
   };
+
+  useEffect(() => {
+    let active = true;
+    consumePendingGoogleRedirect()
+      .then((res) => {
+        if (!active) return;
+        if (res.user) {
+          void routeAuthenticatedUser(res.user, isSuperAdminUser(res.user));
+        } else if (res.error) {
+          const msg = translateFirebaseAuthError(res.error);
+          if (msg) setAuthError(msg);
+        }
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleGoogleLogin = async () => {
     setAuthError('');
     setGoogleBusy(true);
     try {
       const fbUser = await signInWithGoogleUnified();
-      routeAuthenticatedUser(fbUser, isSuperAdminUser(fbUser));
+      await routeAuthenticatedUser(fbUser, isSuperAdminUser(fbUser));
     } catch (err) {
       const msg = translateFirebaseAuthError(err);
       if (msg) setAuthError(msg);
@@ -635,17 +682,35 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             />
 
             {session ? (
-              <button
-                type="button"
-                onClick={handleContinueToRole}
-                className={`px-5 py-2 text-xs sm:text-sm font-bold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  isScrolled
-                    ? 'text-white bg-[#f15a29] hover:bg-[#d94819]'
-                    : 'text-white border-2 border-white/90 hover:bg-white hover:text-[#d94819]'
-                }`}
-              >
-                {tr('لوحة التحكم', 'Paneli Aç', 'Dashboard')}
-              </button>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={handleContinueToRole}
+                  className={`px-4 sm:px-5 py-2 text-xs sm:text-sm font-bold rounded-full transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    isScrolled
+                      ? 'text-white bg-[#f15a29] hover:bg-[#d94819]'
+                      : 'text-white border-2 border-white/90 hover:bg-white hover:text-[#d94819]'
+                  }`}
+                >
+                  {tr('لوحة التحكم', 'Paneli Aç', 'Dashboard')}
+                </button>
+                {onLogout && (
+                  <button
+                    type="button"
+                    onClick={() => void onLogout()}
+                    title={tr('تسجيل الخروج', 'Çıkış Yap', 'Sign Out')}
+                    aria-label={tr('تسجيل الخروج', 'Çıkış Yap', 'Sign Out')}
+                    className={`px-3 py-2 text-xs sm:text-sm font-bold rounded-full transition-colors whitespace-nowrap shrink-0 inline-flex items-center gap-1.5 cursor-pointer ${
+                      isScrolled
+                        ? 'text-slate-600 bg-slate-100 hover:bg-rose-50 hover:text-rose-600'
+                        : 'text-white bg-white/15 hover:bg-white/25 border border-white/30'
+                    }`}
+                  >
+                    <LogOut className="w-3.5 h-3.5" />
+                    <span className="hidden sm:inline">{tr('خروج', 'Çıkış', 'Sign Out')}</span>
+                  </button>
+                )}
+              </div>
             ) : (
               <button
                 type="button"
@@ -2057,6 +2122,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               setAuthModal('register');
             }}
             onClose={closeAuthModal}
+            initialEmail={ssoInitialEmail}
           />
         </div>
       )}
@@ -2114,10 +2180,20 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                   <div className="space-y-1">
                     <div className="inline-flex items-center gap-1.5 text-[11px] font-bold text-white/95">
                       <CreditCard className="w-3.5 h-3.5" />
-                      <span>الانتقال للدفع وتفعيل الخدمات</span>
+                      <span>
+                        {tr(
+                          'الانتقال للدفع وتفعيل الخدمات',
+                          'Ödeme ve Hizmet Aktivasyonu',
+                          'Checkout & Service Activation'
+                        )}
+                      </span>
                     </div>
                     <h2 className="text-lg sm:text-xl font-extrabold text-white leading-snug">
-                      تم إنشاء حسابك بنجاح — أكمل الدفع للتفعيل
+                      {tr(
+                        'تم إنشاء حسابك بنجاح — أكمل الدفع للتفعيل',
+                        'Hesabınız oluşturuldu — aktivasyon için ödemeyi tamamlayın',
+                        'Account created — complete payment to activate'
+                      )}
                     </h2>
                   </div>
                 ) : (
@@ -2135,8 +2211,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             'You will be directed straight to your dashboard.'
                           )
                         : trialEnabled
-                        ? `التجربة المجانية لمدة ${trialDays} أيام (موقع عرض فقط بدون خدمات إضافية) — ولأي خدمة إضافية يتم الانتقال للدفع.`
-                        : 'اختر الباقة والخدمات المناسبة لنشاطك، ثم أكمل الدفع للتفعيل الفوري.'}
+                        ? tr(
+                            `التجربة المجانية لمدة ${trialDays} أيام (موقع عرض فقط بدون خدمات إضافية) — ولأي خدمة إضافية يتم الانتقال للدفع.`,
+                            `Ücretsiz deneme ${trialDays} gün (yalnızca tanıtım sitesi) — ek hizmetler için ödemeye geçilir.`,
+                            `Free trial lasts ${trialDays} days (showcase site only) — add-ons require checkout.`
+                          )
+                        : tr(
+                            'اختر الباقة والخدمات المناسبة لنشاطك، ثم أكمل الدفع للتفعيل الفوري.',
+                            'İşletmenize uygun paket ve hizmetleri seçin, ardından ödemeyi tamamlayarak hemen aktif edin.',
+                            'Choose the plan and services for your business, then complete checkout to activate.'
+                          )}
                     </p>
                   </div>
                 )}
@@ -2148,26 +2232,40 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <div className="space-y-5 text-sm">
                   <p className="text-xs text-slate-600 leading-relaxed">
                     {trialEnabled
-                      ? `موقعك «${checkoutOrder.businessName}» جاهز حالياً بوضع العرض التجريبي (${trialDays} أيام بدون إضافات)، وفور تأكيد الدفع يتم تفعيل باقتك وجميع الخدمات المطلوبة فوراً.`
-                      : `تم تسجيل طلب موقعك «${checkoutOrder.businessName}» بنجاح، وفور تأكيد الدفع يتم تفعيل باقتك وجميع الخدمات المطلوبة فوراً.`}
+                      ? tr(
+                          `موقعك «${checkoutOrder.businessName}» جاهز حالياً بوضع العرض التجريبي (${trialDays} أيام بدون إضافات)، وفور تأكيد الدفع يتم تفعيل باقتك وجميع الخدمات المطلوبة فوراً.`,
+                          `«${checkoutOrder.businessName}» siteniz ${trialDays} günlük deneme modunda hazır; ödeme onaylanınca tüm hizmetler anında aktif edilir.`,
+                          `Your site "${checkoutOrder.businessName}" is ready in ${trialDays}-day trial mode; all selected services activate immediately after payment.`
+                        )
+                      : tr(
+                          `تم تسجيل طلب موقعك «${checkoutOrder.businessName}» بنجاح، وفور تأكيد الدفع يتم تفعيل باقتك وجميع الخدمات المطلوبة فوراً.`,
+                          `«${checkoutOrder.businessName}» siparişiniz kaydedildi; ödeme onaylanınca paketiniz ve hizmetleriniz anında aktif edilir.`,
+                          `Your order for "${checkoutOrder.businessName}" has been recorded; your plan and services activate once payment is confirmed.`
+                        )}
                   </p>
 
                   <div className="p-4 rounded-2xl bg-[#fff9f5] border border-orange-100 space-y-2.5 text-xs">
                     <div className="flex justify-between">
-                      <span className="text-slate-500">رقم الطلب / الفاتورة</span>
+                      <span className="text-slate-500">
+                        {tr('رقم الطلب / الفاتورة', 'Sipariş / Fatura No', 'Order / Invoice No')}
+                      </span>
                       <span className="font-mono-num font-bold text-[#f15a29]" dir="ltr">
                         {checkoutOrder.invoiceNumber}
                       </span>
                     </div>
                     <div className="flex justify-between">
-                      <span className="text-slate-500">الباقة المطلوبة</span>
+                      <span className="text-slate-500">
+                        {tr('الباقة المطلوبة', 'Seçilen Paket', 'Selected Plan')}
+                      </span>
                       <span className="font-bold text-[#1e2268]">
                         {checkoutOrder.planName} ({checkoutOrder.cycleLabel})
                       </span>
                     </div>
                     {checkoutOrder.addons.length > 0 && (
                       <div className="pt-2 border-t border-orange-100 space-y-1.5">
-                        <span className="text-slate-500 block">الخدمات المطلوبة:</span>
+                        <span className="text-slate-500 block">
+                          {tr('الخدمات المطلوبة:', 'Seçilen Ek Hizmetler:', 'Selected Add-ons:')}
+                        </span>
                         <div className="flex flex-wrap gap-1.5">
                           {checkoutOrder.addons.map((a) => (
                             <span
@@ -2181,7 +2279,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </div>
                     )}
                     <div className="pt-2.5 border-t border-orange-100 flex items-center justify-between text-sm">
-                      <span className="font-bold text-[#1e2268]">المبلغ المطلوب للدفع</span>
+                      <span className="font-bold text-[#1e2268]">
+                        {tr('المبلغ المطلوب للدفع', 'Ödenecek Tutar', 'Amount Due')}
+                      </span>
                       <span className="font-mono-num font-extrabold text-[#f15a29] text-lg" dir="ltr">
                         {checkoutOrder.totalDisplay}
                       </span>
@@ -2201,7 +2301,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         <CreditCard className="w-4 h-4" />
                       )}
                       <span>
-                        {cardPayBusy ? 'جاري تجهيز بوابة الدفع بالبطاقة...' : 'الدفع بالبطاقة أونلاين'}
+                        {cardPayBusy
+                          ? tr('جاري تجهيز بوابة الدفع بالبطاقة...', 'Kart ödeme sayfası hazırlanıyor...', 'Preparing card checkout...')
+                          : tr('الدفع بالبطاقة أونلاين', 'Kart ile Online Öde', 'Pay Online by Card')}
                       </span>
                       {!cardPayBusy && <ExternalLink className="w-3.5 h-3.5" />}
                     </button>
@@ -2220,7 +2322,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             rel="noopener noreferrer"
                             className="inline-flex items-center justify-center gap-1.5 text-[#1e2268] underline font-bold"
                           >
-                            <span>فتح رابط المتجر الرئيسي للدفع يدوياً</span>
+                            <span>
+                              {tr('فتح رابط المتجر الرئيسي للدفع يدوياً', 'Ana mağaza ödeme bağlantısını aç', 'Open main store payment link')}
+                            </span>
                             <ExternalLink className="w-3 h-3" />
                           </a>
                         )}
@@ -2244,7 +2348,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       className="w-full py-3 px-4 rounded-full bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-xs flex items-center justify-center gap-2 transition-colors"
                     >
                       <MessageCircle className="w-4 h-4" />
-                      <span>تأكيد الدفع والتفعيل السريع عبر واتساب</span>
+                      <span>
+                        {tr('تأكيد الدفع والتفعيل السريع عبر واتساب', 'WhatsApp ile Ödeme ve Hızlı Aktivasyon', 'Confirm Payment via WhatsApp')}
+                      </span>
                     </a>
 
                     <button
@@ -2257,8 +2363,16 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       className="w-full py-2.5 px-4 rounded-full bg-[#f8f9fc] hover:bg-indigo-50 border border-slate-200 hover:border-indigo-200 text-[#1e2268] font-semibold text-xs transition-colors"
                     >
                       {trialEnabled
-                        ? `الدخول للوحة التحكم (نسخة العرض ${trialDays} أيام لحين تأكيد الدفع)`
-                        : 'الدخول للوحة التحكم لحين تأكيد الدفع والتفعيل'}
+                        ? tr(
+                            `الدخول للوحة التحكم (نسخة العرض ${trialDays} أيام لحين تأكيد الدفع)`,
+                            `Panele Git (ödeme onaylanana kadar ${trialDays} günlük deneme)`,
+                            `Go to Dashboard (${trialDays}-day trial until payment)`
+                          )
+                        : tr(
+                            'الدخول للوحة التحكم لحين تأكيد الدفع والتفعيل',
+                            'Ödeme ve aktivasyon onaylanana kadar panele git',
+                            'Go to Dashboard while awaiting payment'
+                          )}
                     </button>
                   </div>
                 </div>
@@ -2342,15 +2456,15 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             </svg>
                             <span>
                               {googleBusy
-                                ? 'جارٍ الاتصال بـ Google...'
-                                : 'التسجيل السريع بحساب Google'}
+                                ? tr('جارٍ الاتصال بـ Google...', 'Google ile bağlanılıyor...', 'Connecting to Google...')
+                                : tr('التسجيل السريع بحساب Google', 'Google ile Hızlı Kayıt', 'Sign Up with Google')}
                             </span>
                           </button>
 
                           <div className="relative flex items-center">
                             <div className="flex-grow border-t border-slate-200" />
                             <span className="shrink mx-3 text-[11px] font-medium text-slate-400">
-                              أو أكمل التسجيل بالبريد الإلكتروني
+                              {tr('أو أكمل التسجيل بالبريد الإلكتروني', 'veya e-posta ile devam edin', 'or continue with email')}
                             </span>
                             <div className="flex-grow border-t border-slate-200" />
                           </div>
@@ -2362,7 +2476,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         {trialEnabled && (
                           <div className="space-y-2">
                             <label className="block text-xs font-bold text-[#1e2268]">
-                              نوع التفعيل المطلوب
+                              {tr('نوع التفعيل المطلوب', 'Aktivasyon Türü', 'Activation Type')}
                             </label>
                             <div className="grid grid-cols-2 gap-2 text-[11px]">
                               <button
@@ -2380,10 +2494,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                                 }`}
                               >
                                 <span className="block text-[#f15a29]">
-                                  تجربة مجانية ({trialDays} أيام)
+                                  {tr(`تجربة مجانية (${trialDays} أيام)`, `Ücretsiz Deneme (${trialDays} Gün)`, `Free Trial (${trialDays}d)`)}
                                 </span>
                                 <span className="block text-[10px] font-normal text-slate-500 mt-0.5">
-                                  عرض تعريفي فقط بدون إضافات
+                                  {tr('عرض تعريفي فقط بدون إضافات', 'Eklentisiz tanıtım sitesi', 'Showcase only, no add-ons')}
                                 </span>
                               </button>
 
@@ -2402,22 +2516,22 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                                     : 'bg-slate-50 border-slate-200 text-slate-600 hover:border-orange-200 font-bold'
                                 }`}
                               >
-                                <span className="block text-emerald-700">باقة أو خدمات إضافية</span>
+                                <span className="block text-emerald-700">
+                                  {tr('باقة أو خدمات إضافية', 'Paket veya Ek Hizmetler', 'Plan or Add-ons')}
+                                </span>
                                 <span className="block text-[10px] font-normal text-slate-500 mt-0.5">
-                                  يتطلب الانتقال للدفع للتفعيل
+                                  {tr('يتطلب الانتقال للدفع للتفعيل', 'Aktivasyon için ödeme gerekir', 'Checkout required')}
                                 </span>
                               </button>
                             </div>
 
                             {regMode === 'free_trial' && (
                               <p className="text-[11px] text-slate-600 bg-[#fff9f5] border border-orange-100 rounded-xl px-3 py-2 leading-relaxed">
-                                النسخة المجانية صالحة لمدة{' '}
-                                <strong className="text-[#f15a29]">{trialDays} أيام فقط</strong> من
-                                تاريخ التفعيل وهي عبارة عن{' '}
-                                <strong className="text-[#1e2268]">
-                                  موقع عرض تعريفي فقط بدون أي خدمات إضافية
-                                </strong>
-                                . لإضافة الحجز أو أي خدمة أخرى اختر «باقة أو خدمات إضافية».
+                                {tr(
+                                  `النسخة المجانية صالحة لمدة ${trialDays} أيام فقط من تاريخ التفعيل وهي عبارة عن موقع عرض تعريفي فقط بدون أي خدمات إضافية. لإضافة الحجز أو أي خدمة أخرى اختر «باقة أو خدمات إضافية».`,
+                                  `Ücretsiz sürüm aktivasyondan itibaren ${trialDays} gün geçerlidir ve yalnızca tanıtım sitesidir. Randevu veya ek özellik için «Paket veya Ek Hizmetler» seçeneğini seçin.`,
+                                  `The free trial lasts ${trialDays} days as a showcase-only site without add-ons. Choose "Plan or Add-ons" for booking or extra features.`
+                                )}
                               </p>
                             )}
                           </div>
@@ -2425,14 +2539,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
                         <div>
                           <label className="block text-xs font-bold text-[#1e2268] mb-1">
-                            اسم النشاط التجاري
+                            {tr('اسم النشاط التجاري', 'İşletme Adı', 'Business Name')}
                           </label>
                           <input
                             type="text"
                             required
                             value={regName}
                             onChange={(e) => setRegName(e.target.value)}
-                            placeholder="مثال: عيادة الشفاء لطب الأسنان"
+                            placeholder={tr('مثال: عيادة الشفاء لطب الأسنان', 'Örnek: Şifa Diş Kliniği', 'e.g. Horizon Dental Clinic')}
                             className="w-full px-3.5 py-2.5 bg-[#fff9f5] border border-orange-200/80 text-[#1e2268] rounded-xl focus:outline-none focus:border-[#f15a29] focus:bg-white focus:ring-2 focus:ring-orange-200/60 text-sm transition-all"
                           />
                         </div>
@@ -2440,28 +2554,28 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         <div className="grid grid-cols-2 gap-3">
                           <div>
                             <label className="block text-xs font-bold text-[#1e2268] mb-1">
-                              التخصص
+                              {tr('التخصص', 'Sektör', 'Category')}
                             </label>
                             <select
                               value={regCategory}
                               onChange={(e) => setRegCategory(e.target.value as TenantCategory)}
                               className="w-full px-3 py-2.5 bg-[#fff9f5] border border-orange-200/80 text-[#1e2268] rounded-xl text-xs font-semibold focus:outline-none focus:border-[#f15a29] focus:bg-white"
                             >
-                              <option value="متجر وشركة">متجر وشركة</option>
-                              <option value="صالون وحلاقة">صالون وحلاقة</option>
-                              <option value="عيادة وطب">عيادة وطب</option>
-                              <option value="مطعم وكافيه">مطعم وكافيه</option>
-                              <option value="عقارات ومقاولات">عقارات ومقاولات</option>
-                              <option value="مطبعة ودعاية">مطبعة ودعاية</option>
-                              <option value="استشارات ومحاماة">استشارات ومحاماة</option>
-                              <option value="لياقة ورياضة">لياقة ورياضة</option>
-                              <option value="مركز خدمات وصيانة">مركز خدمات وصيانة</option>
+                              <option value="متجر وشركة">{tr('متجر وشركة', 'Mağaza & Şirket', 'Store & Company')}</option>
+                              <option value="صالون وحلاقة">{tr('صالون وحلاقة', 'Kuaför & Salon', 'Salon & Barber')}</option>
+                              <option value="عيادة وطب">{tr('عيادة وطب', 'Klinik & Sağlık', 'Clinic & Medical')}</option>
+                              <option value="مطعم وكافيه">{tr('مطعم وكافيه', 'Restoran & Kafe', 'Restaurant & Cafe')}</option>
+                              <option value="عقارات ومقاولات">{tr('عقارات ومقاولات', 'Emlak & İnşaat', 'Real Estate')}</option>
+                              <option value="مطبعة ودعاية">{tr('مطبعة ودعاية', 'Matbaa & Reklam', 'Print & Media')}</option>
+                              <option value="استشارات ومحاماة">{tr('استشارات ومحاماة', 'Danışmanlık & Hukuk', 'Consulting & Law')}</option>
+                              <option value="لياقة ورياضة">{tr('لياقة ورياضة', 'Spor & Fitness', 'Fitness & Sports')}</option>
+                              <option value="مركز خدمات وصيانة">{tr('مركز خدمات وصيانة', 'Servis & Bakım', 'Service Center')}</option>
                             </select>
                           </div>
 
                           <div>
                             <label className="block text-xs font-bold text-[#1e2268] mb-1">
-                              المدينة
+                              {tr('المدينة', 'Şehir', 'City')}
                             </label>
                             <input
                               type="text"
@@ -2475,7 +2589,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
                         <div>
                           <label className="block text-xs font-bold text-[#1e2268] mb-1">
-                            اختر تصميم موقعك (يمكنك تعديل ألوانه ومحتواه لاحقاً)
+                            {tr(
+                              'اختر تصميم موقعك (يمكنك تعديل ألوانه ومحتواه لاحقاً)',
+                              'Tasarımınızı seçin (renk ve içerikleri sonra düzenleyebilirsiniz)',
+                              'Choose your template (customizable anytime)'
+                            )}
                           </label>
                           <select
                             value={regTemplateId}
@@ -2496,7 +2614,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             <div className="space-y-2">
                               <div className="flex items-center justify-between gap-2">
                                 <label className="block text-xs font-extrabold text-[#1e2268]">
-                                  اختر باقة الاشتراك المدفوعة
+                                  {tr('اختر باقة الاشتراك المدفوعة', 'Ücretli Abonelik Paketini Seçin', 'Choose Your Paid Plan')}
                                 </label>
                                 <div className="inline-flex p-0.5 rounded-full bg-white border border-orange-200/80 text-[10px] font-bold">
                                   <button
@@ -2508,7 +2626,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                                         : 'text-slate-500 hover:text-[#1e2268]'
                                     }`}
                                   >
-                                    شهري
+                                    {tr('شهري', 'Aylık', 'Monthly')}
                                   </button>
                                   <button
                                     type="button"
@@ -2519,7 +2637,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                                         : 'text-slate-500 hover:text-[#1e2268]'
                                     }`}
                                   >
-                                    سنوي
+                                    {tr('سنوي', 'Yıllık', 'Yearly')}
                                   </button>
                                 </div>
                               </div>
@@ -2575,14 +2693,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
                             <div>
                               <label className="block text-xs font-bold text-[#1e2268] mb-1.5">
-                                نظام الحجز المطلوب تفعيله
+                                {tr('نظام الحجز المطلوب تفعيله', 'Etkinleştirilecek Randevu Sistemi', 'Booking Channel')}
                               </label>
                               <div className="grid grid-cols-3 gap-1.5 text-[11px]">
                                 {(
                                   [
-                                    ['none', 'تعريفي فقط'],
-                                    ['whatsapp', 'حجز واتساب'],
-                                    ['platform', 'حجز بالمنصة'],
+                                    ['none', tr('تعريفي فقط', 'Tanıtım', 'Showcase')],
+                                    ['whatsapp', tr('حجز واتساب', 'WhatsApp', 'WhatsApp')],
+                                    ['platform', tr('حجز بالمنصة', 'Platform', 'Platform')],
                                   ] as [BookingChannel, string][]
                                 ).map(([ch, label]) => (
                                   <button
@@ -2604,7 +2722,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             {(state.modules || []).some((m) => m.active) && (
                               <div className="space-y-1.5">
                                 <label className="block text-xs font-bold text-[#1e2268]">
-                                  خدمات إضافية (تُضاف لفاتورة الدفع)
+                                  {tr('خدمات إضافية (تُضاف لفاتورة الدفع)', 'Ek Hizmetler (faturaya eklenir)', 'Add-on Services')}
                                 </label>
                                 <div className="max-h-28 overflow-y-auto space-y-1 p-2 rounded-xl bg-white border border-orange-100">
                                   {(state.modules || [])
@@ -2661,13 +2779,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                             )}
 
                             <div className="pt-2.5 border-t border-orange-200/70 flex items-center justify-between text-xs">
-                              <span className="text-[#1e2268] font-bold">الإجمالي للدفع:</span>
+                              <span className="text-[#1e2268] font-bold">
+                                {tr('الإجمالي للدفع:', 'Ödenecek Toplam:', 'Total Due:')}
+                              </span>
                               <span
                                 dir="ltr"
                                 className="font-mono-num font-extrabold text-[#f15a29] text-sm"
                               >
                                 {paidOrderTotalDisplay} /{' '}
-                                {billingCycle === 'yearly' ? 'سنوياً' : 'شهرياً'}
+                                {billingCycle === 'yearly'
+                                  ? tr('سنوياً', 'yıl', 'yr')
+                                  : tr('شهرياً', 'ay', 'mo')}
                               </span>
                             </div>
                           </div>
@@ -2675,7 +2797,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
                         <div>
                           <label className="block text-xs font-bold text-[#1e2268] mb-1">
-                            رقم الجوال / الواتساب
+                            {tr('رقم الجوال / الواتساب', 'Telefon / WhatsApp', 'Phone / WhatsApp')}
                           </label>
                           <input
                             type="tel"
@@ -2690,7 +2812,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 
                         <div>
                           <label className="block text-xs font-bold text-[#1e2268] mb-1">
-                            البريد الإلكتروني للدخول
+                            {tr('البريد الإلكتروني للدخول', 'Giriş E-posta Adresi', 'Sign-In Email')}
                           </label>
                           <input
                             type="email"
@@ -2709,7 +2831,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         ) && (
                           <div>
                             <label className="block text-xs font-bold text-[#1e2268] mb-1">
-                              كلمة المرور
+                              {tr('كلمة المرور', 'Şifre', 'Password')}
                             </label>
                             <input
                               type="password"
@@ -2717,7 +2839,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                               minLength={6}
                               value={regPassword}
                               onChange={(e) => setRegPassword(e.target.value)}
-                              placeholder="6 أحرف أو أرقام على الأقل"
+                              placeholder={tr('6 أحرف أو أرقام على الأقل', 'En az 6 karakter', 'At least 6 characters')}
                               dir="ltr"
                               className="w-full px-3.5 py-2.5 bg-[#fff9f5] border border-orange-200/80 text-[#1e2268] rounded-xl text-start text-xs focus:outline-none focus:border-[#f15a29] focus:bg-white focus:ring-2 focus:ring-orange-200/60"
                             />
@@ -2732,10 +2854,18 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           {regMode === 'paid' && <CreditCard className="w-4 h-4" />}
                           <span>
                             {googleBusy
-                              ? 'جارٍ إنشاء الحساب...'
+                              ? tr('جارٍ إنشاء الحساب...', 'Hesap oluşturuluyor...', 'Creating account...')
                               : !trialEnabled || regMode === 'paid'
-                              ? `إنشاء الحساب والانتقال للدفع (${paidOrderTotalDisplay})`
-                              : `ابدأ التجربة المجانية (${trialDays} أيام — عرض فقط)`}
+                              ? tr(
+                                  `إنشاء الحساب والانتقال للدفع (${paidOrderTotalDisplay})`,
+                                  `Hesap Oluştur ve Ödemeye Geç (${paidOrderTotalDisplay})`,
+                                  `Create Account & Checkout (${paidOrderTotalDisplay})`
+                                )
+                              : tr(
+                                  `ابدأ التجربة المجانية (${trialDays} أيام — عرض فقط)`,
+                                  `Ücretsiz Denemeyi Başlat (${trialDays} Gün)`,
+                                  `Start Free Trial (${trialDays} days)`
+                                )}
                           </span>
                         </button>
                       </form>

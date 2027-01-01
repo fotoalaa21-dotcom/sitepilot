@@ -18,6 +18,7 @@ export interface MainSiteBridgeResponse {
   code?: string;
   autoActivated?: boolean;
   verified?: boolean;
+  isMaster?: boolean;
   user?: Record<string, unknown> | null;
   customToken?: string;
   paymentUrl?: string;
@@ -57,6 +58,15 @@ async function postBridge(
       code: typeof data.code === 'string' ? data.code : undefined,
       autoActivated: typeof data.autoActivated === 'boolean' ? data.autoActivated : undefined,
       verified: typeof data.verified === 'boolean' ? data.verified : undefined,
+      isMaster:
+        typeof data.isMaster === 'boolean'
+          ? data.isMaster
+          : data.user &&
+            typeof data.user === 'object' &&
+            !Array.isArray(data.user) &&
+            typeof (data.user as Record<string, unknown>).isMaster === 'boolean'
+          ? Boolean((data.user as Record<string, unknown>).isMaster)
+          : undefined,
       user:
         data.user && typeof data.user === 'object' && !Array.isArray(data.user)
           ? (data.user as Record<string, unknown>)

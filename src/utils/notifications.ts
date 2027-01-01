@@ -239,6 +239,15 @@ export function clearSyncedPushSubscription(scopeKey: string): void {
   }
 }
 
+export function clearAllPushSyncCache(): void {
+  try {
+    localStorage.removeItem(PUSH_SYNC_CACHE_KEY);
+    localStorage.removeItem('sp_push_sync_cache_v1');
+  } catch {
+    // ignore storage restrictions
+  }
+}
+
 export async function ensurePushSubscription(requestPermission = true): Promise<PushSubscription | null> {
   if (!isPushSupported()) return null;
   let perm = Notification.permission;
@@ -379,6 +388,7 @@ export async function disableOwnerMobilePush(
 ): Promise<boolean> {
   const scopeKey = `${role}:${tenantId}`;
   clearSyncedPushSubscription(scopeKey);
+  clearAllPushSyncCache();
   try {
     const sub = await getCurrentPushSubscription();
     const token = await getFirebaseIdToken();
@@ -394,7 +404,10 @@ export async function disableOwnerMobilePush(
           role,
           endpoint: sub.endpoint,
         }),
-      });
+      }).catch(() => {});
+    }
+    if (sub) {
+      await sub.unsubscribe().catch(() => false);
     }
     return true;
   } catch {
@@ -702,9 +715,48 @@ export function subscribeToNotificationStream(params: {
     const token = await getFirebaseIdToken();
     if (!token || !active) return;
 
+    const role = params.role || 'owner';
+    let ticket = '';
+    try {
+      const ticketResp = await fetch('/api/notifications/stream-ticket', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          role,
+          ...(params.tenantId ? { tenantId: params.tenantId } : {}),
+        }),
+      });
+      if (!active) return;
+      if (!ticketResp.ok) {
+        if (ticketResp.status !== 401 && ticketResp.status !== 403) {
+          reconnectTimer = window.setTimeout(() => {
+            void connect();
+          }, 6000);
+        }
+        return;
+      }
+      const ticketData = (await ticketResp.json().catch(() => ({}))) as {
+        ok?: boolean;
+        ticket?: string;
+      };
+      ticket = typeof ticketData.ticket === 'string' ? ticketData.ticket.trim() : '';
+    } catch {
+      if (active) {
+        reconnectTimer = window.setTimeout(() => {
+          void connect();
+        }, 6000);
+      }
+      return;
+    }
+
+    if (!ticket || !active) return;
+
     const qs = new URLSearchParams({
-      token,
-      role: params.role || 'owner',
+      ticket,
+      role,
       ...(params.tenantId ? { tenantId: params.tenantId } : {}),
     });
     es = new EventSource(`/api/notifications/stream?${qs.toString()}`);

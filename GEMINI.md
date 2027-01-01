@@ -34,7 +34,10 @@ These rules govern every future change to **SitePilot** (`sitepilot-platform`). 
 - Validate and allowlist `tenantId`, `source`, `event`, `linkKey`, and ISO country codes (`extractVisitorCountryCode`) before writing to Firestore.
 - Record all counters in `tenantStats/{tenantId}` with `{ merge: true }` and keep legacy `tenants/{tenantId}` mirror updates non-blocking.
 
-## 5. Verification Gates (بوابات التحقق قبل التسليم)
-- For large or multi-file tasks, tie every acceptance criterion to a real runnable verification command (e.g., `grep`, `tsc --noEmit`, production build, and relevant `scripts/*.test.ts` suites) and verify the actual passing output before declaring the task complete.
-- Never claim a fix or safeguard is done based on assumptions or partial checks; if a check fails or cannot run, report it honestly before delivery.
+## 5. Verification Gates (بوابات التحقق قبل التسليم — Unlazy Standard)
+- **No shortcuts or placeholders**: Always deliver complete, working implementations with zero `TODO` stubs, omitted sections, or half-finished handlers.
+- **Surgical depth**: Apply thoroughness strictly to the files relevant to the requested task — never rewrite unrelated working code.
+- **Runnable gate contract (large / multi-file tasks)**: Before modifying code on complex or multi-file tasks, define concrete acceptance checks and run `npm run verify` (or `npm run verify:full` when touching build, Vite config, server, or shared bundles) to prove `tsc --noEmit`, security rules integrity, secret hygiene, and all `scripts/phase*.test.ts` suites pass.
+- **Evidence-only completion**: Never claim a fix, safeguard, or refactor is done based on assumptions or partial checks; report honest PASS/FAIL output from actual runnable checks before delivery.
+
 

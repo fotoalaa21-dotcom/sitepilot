@@ -1,0 +1,33 @@
+name: SitePilot CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  verify-and-build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Lint Firestore security rules
+        run: npx eslint firestore.rules
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Run full verification gate and production build
+        run: npm run verify:full
